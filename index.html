@@ -228,7 +228,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.24';
+const VERSAO = 'v1.23';
 function olhoBtn(v) {
   const p = S.privado, txt = p ? 'Mostrar valores' : 'Esconder valores';
   if (v === 'rail') return `<button data-act="privado" data-v="rail" class="${p ? 'on' : ''}" aria-pressed="${p}" aria-label="${txt}" title="${txt}"><span class="ic">${ico(p ? 'eyeoff' : 'eye', 22)}</span><span>${p ? 'Mostrar' : 'Esconder'}</span></button>`;
@@ -1747,28 +1747,6 @@ function vFormDocImovel() {
     <button class="btn" type="submit">${ico('check', 18)} Guardar documento</button>
   </form>`;
 }
-/* documentos dentro do formulário do imóvel: os novos guardam-se com o imóvel */
-function tipoDocPeloNome(n) {
-  n = norm(n || '');
-  const r = [[/escritura/, 'escritura'], [/cpcv|promessa/, 'cpcv'], [/ata|condomin/, 'condominio'], [/gest/, 'gestao'], [/energet/, 'energetico'], [/caderneta/, 'caderneta'],
-    [/certid/, 'certidao'], [/licen/, 'licenca'], [/seguro|apolice/, 'seguro'], [/orcament|fatura|obra/, 'obras'], [/arrend|contrato/, 'arrendamento']];
-  const m = r.find(x => x[0].test(n)); return m ? m[1] : 'outro';
-}
-function vDocsForm(f, ed) {
-  const op = '<span style="font-weight:400">(opcional)</span>';
-  if (S.docsErro === 'tabela') return `<div class="field"><label>Outros documentos ${op}</label><span class="muted small">Para juntar escrituras, CPCV, atas e outros documentos, falta correr o ficheiro sql/imoveis_documentos.sql no Supabase.</span></div>`;
-  const existentes = ed ? docsDoImovel(f) : [], novos = f.novosDocs || [];
-  return `<div class="field"><label>Outros documentos ${op}</label>
-    <div class="stack" style="gap:6px">
-      ${existentes.map(d => `<div class="row" style="gap:8px">${linhaDoc(d)}${isAdmin() ? `<button type="button" class="link" style="color:var(--warn)" data-act="apagarDocImovel" data-id="${d.id}" aria-label="Apagar ${esc(TIPOS_DOC_IMO[d.tipo] || 'documento')}">Apagar</button>` : ''}</div>`).join('')}
-      ${novos.map((n, k) => `<div class="card stack" style="gap:6px;padding:10px 12px">
-        <div class="row" style="gap:8px">${ico('file', 16)}<span class="grow small ellip" style="min-width:0">${esc(n.ficheiro.name)}</span><button type="button" class="link" data-act="tirarNovoDoc" data-i="${k}" aria-label="Tirar ${esc(n.ficheiro.name)}">Tirar</button></div>
-        <select class="input" data-ndtipo="${k}" aria-label="Tipo de ${esc(n.ficheiro.name)}">${Object.keys(TIPOS_DOC_IMO).map(t => `<option value="${t}" ${t === n.tipo ? 'selected' : ''}>${TIPOS_DOC_IMO[t]}</option>`).join('')}</select></div>`).join('')}
-      <label class="card qr-cta" style="padding:12px"><span class="ic">${ico('plus', 20)}</span><span class="grow small">Juntar escritura, CPCV, contrato de gestão, atas de condomínio… (PDF ou fotografias, podes escolher vários)</span>
-        <input type="file" accept="application/pdf,.pdf,image/*" multiple data-imodoc aria-label="Juntar documentos"></label>
-    </div>
-    ${novos.length ? `<span class="muted small">${novos.length === 1 ? 'O documento guarda-se' : 'Os ' + novos.length + ' documentos guardam-se'} quando carregares em «${ed ? 'Guardar alterações' : 'Guardar imóvel'}».</span>` : ''}</div>`;
-}
 function lerFormDoc() {
   const f = S.docForm; if (!f) return;
   const g = (id) => { const e = document.getElementById(id); return e ? e.value : undefined; };
@@ -2006,10 +1984,11 @@ function vFormImovel() {
     ${S.creditos.length ? `<div class="field"><label for="imCred">Crédito do imóvel ${op}</label><select class="input" id="imCred"><option value="">Nenhum</option>${S.creditos.filter(c => c.ativo !== false || c.id === f.credito_id).map(c => `<option value="${c.id}" ${c.id === f.credito_id ? 'selected' : ''}>${esc(c.nome)}</option>`).join('')}</select>
       <span class="muted small">A prestação é descontada à renda para veres quanto fica por mês.</span></div>` : ''}
     ${campo('imNotas', 'Notas ' + op, f.notas, 'maxlength="300"')}
-    <div class="field"><label>Contrato de arrendamento ${op}</label>
+    <div class="field"><label>Contrato ${op}</label>
       <label class="card qr-cta" style="padding:12px"><span class="ic">${ico('file', 20)}</span><span class="grow small">${f.novoContrato ? esc(f.novoContrato.name) + ' (guarda-se com o imóvel)' : f.contrato_nome || f.contrato_path ? 'Contrato anexado' + (f.contrato_nome ? ': ' + esc(f.contrato_nome) : '') + '. Escolhe outro para o substituir.' : 'Anexa o PDF ou uma fotografia do contrato.'}</span>
         <input type="file" accept="application/pdf,.pdf,image/*" data-contrato aria-label="Anexar contrato"></label></div>
-    ${vDocsForm(f, ed)}
+    ${ed && docsDoImovel(f).length ? `<div class="field"><label>Documentos</label><div class="card stack" style="gap:6px;padding:8px">${docsDoImovel(f).map(d => `<div class="row" style="gap:8px">${linhaDoc(d)}${isAdmin() ? `<button type="button" class="link" style="color:var(--warn)" data-act="apagarDocImovel" data-id="${d.id}" aria-label="Apagar ${esc(TIPOS_DOC_IMO[d.tipo] || 'documento')}">Apagar</button>` : ''}</div>`).join('')}</div>
+      <span class="muted small">Para juntar mais, usa «Adicionar documento» no cartão do imóvel.${isAdmin() ? '' : ' Só o Admin pode apagar documentos.'}</span></div>` : ''}
     ${ed ? `<label class="row" style="gap:10px;cursor:pointer"><input type="checkbox" id="imAtivo" ${f.ativo !== false ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--accent)"><span><b style="font-size:14px">Arrendado</b><span class="muted small" style="display:block">Desmarca quando o contrato acabar. Fica no histórico.</span></span></label>` : ''}
     <div class="err" id="imoErr" role="alert"></div>
     <button class="btn" type="submit">${ico('check', 18)} ${ed ? 'Guardar alterações' : 'Guardar imóvel'}</button>
@@ -2025,7 +2004,6 @@ function sincronizarImovel() {
     renovacao_auto: g('imAuto'), renovacao_meses: g('imRenM'), aviso_dias: g('imAviso'), caucao: g('imCaucao'), atualiza_renda: g('imAtu'), imi: g('imImi'), condominio: g('imCond'),
     outros_desc: g('imOutDesc'), outros_custos: g('imOut'), credito_id: g('imCred'), notas: g('imNotas'), ativo: g('imAtivo') };
   Object.keys(v).forEach(k => { if (v[k] !== undefined) f[k] = v[k]; });
-  fm.querySelectorAll('[data-ndtipo]').forEach(e => { const n = (f.novosDocs || [])[Number(e.dataset.ndtipo)]; if (n && TIPOS_DOC_IMO[e.value]) n.tipo = e.value; });
   const caixas = fm.querySelectorAll('input[name=imSegs]');
   if (caixas.length) { f.seguro_ids = [...caixas].filter(c => c.checked).map(c => c.value); f.seguro_id = f.seguro_ids[0] || null; }
 }
@@ -2069,20 +2047,7 @@ async function guardarImovel() {
       if (f.contrato_path) await sb.storage.from(BUCKET_FAT).remove([f.contrato_path]);
     } catch (e) { console.error(e); toast('O imóvel ficou guardado, mas o contrato não: ' + (e.message || e)); }
   }
-  let falhou = 0;
-  for (const n of (f.novosDocs || [])) {
-    let path = null;
-    try {
-      const p = await prepararAnexo(n.ficheiro);
-      path = S.ag.id + '/imoveis/' + id + '/' + novoId() + '.' + p.ext;
-      const up = await sb.storage.from(BUCKET_FAT).upload(path, p.blob, { contentType: p.tipo, upsert: false });
-      if (up.error) throw up.error;
-      const ins = await sb.from('imovel_documentos').insert({ agregado_id: S.ag.id, imovel_id: id, tipo: TIPOS_DOC_IMO[n.tipo] ? n.tipo : 'outro',
-        descricao: String(n.ficheiro.name || '').replace(/\.[a-z0-9]{2,5}$/i, '').slice(0, 120) || null, path, ficheiro_nome: (n.ficheiro.name || '').slice(0, 120) || null });
-      if (ins.error) { await sb.storage.from(BUCKET_FAT).remove([path]); throw ins.error; }
-    } catch (e) { console.error(e); falhou++; }
-  }
-  toast((f.id ? 'Imóvel atualizado' : 'Imóvel guardado') + (falhou ? ' · ' + falhou + (falhou === 1 ? ' documento não ficou guardado' : ' documentos não ficaram guardados') : ''));
+  toast(f.id ? 'Imóvel atualizado' : 'Imóvel guardado');
   S.imoForm = null; await carregarImoveis(); render();
 }
 
@@ -3057,7 +3022,6 @@ const A = {
     S.imoForm = null; S.docForm = { imovelId: el.dataset.id, tipo: 'escritura' };
     S.tab = 'creditos'; S.contrAba = 'imoveis'; render.reset = ['credform', 'm-creditos']; render();
   },
-  tirarNovoDoc: (el) => { const f = S.imoForm; if (!f || !f.novosDocs) return; sincronizarImovel(); f.novosDocs.splice(Number(el.dataset.i), 1); render.manterScroll = true; render(); },
   fecharDocImovel: () => { S.docForm = null; render(); },
   apagarDocImovel: async (el) => {
     const d = (S.imoDocs || []).find(x => x.id === el.dataset.id); if (!d || !isAdmin()) return;
@@ -3239,15 +3203,6 @@ document.addEventListener('change', (ev) => {
   }
   const ap = ev.target.closest('[data-apolice]');
   if (ap) { const f = ap.files && ap.files[0]; ap.value = ''; if (f && S.segForm) { if (!ePdf(f) && !/^image\//.test(f.type)) return toast('Só PDF ou fotografias'); sincronizarSeguro(); S.segForm.novaApolice = f; render.manterScroll = true; render(); } return; }
-  const nd = ev.target.closest('[data-imodoc]');
-  if (nd) {
-    const fs = [...(nd.files || [])]; nd.value = ''; if (!fs.length || !S.imoForm) return;
-    sincronizarImovel();
-    const ok = fs.filter(f => ePdf(f) || /^image\//.test(f.type));
-    if (ok.length < fs.length) toast('Só PDF ou fotografias');
-    S.imoForm.novosDocs = (S.imoForm.novosDocs || []).concat(ok.map(f => ({ ficheiro: f, tipo: tipoDocPeloNome(f.name) })));
-    render.manterScroll = true; render(); return;
-  }
   const di = ev.target.closest('[data-docimo]');
   if (di) { const f = di.files && di.files[0]; di.value = ''; if (f && S.docForm) { if (!ePdf(f) && !/^image\//.test(f.type)) return toast('Só PDF ou fotografias'); lerFormDoc(); S.docForm.ficheiro = f; render.manterScroll = true; render(); } return; }
   const ct = ev.target.closest('[data-contrato]');
