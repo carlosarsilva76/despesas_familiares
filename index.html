@@ -228,7 +228,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.25';
+const VERSAO = 'v1.27';
 function olhoBtn(v) {
   const p = S.privado, txt = p ? 'Mostrar valores' : 'Esconder valores';
   if (v === 'rail') return `<button data-act="privado" data-v="rail" class="${p ? 'on' : ''}" aria-pressed="${p}" aria-label="${txt}" title="${txt}"><span class="ic">${ico(p ? 'eyeoff' : 'eye', 22)}</span><span>${p ? 'Mostrar' : 'Esconder'}</span></button>`;
@@ -1877,14 +1877,157 @@ function gestorasConhecidas() {
 function contasImovel(i) {
   const renda = Number(i.renda) || 0, segs = segurosDoImovel(i), c = creditoDoImovel(i);
   const premios = segs.reduce((t, s) => t + premioAnual(s), 0), gestao = comissaoGestao(i);
-  const custos = (Number(i.imi) || 0) / 12 + (Number(i.condominio) || 0) + (Number(i.outros_custos) || 0) / 12 + premios / 12 + gestao;
+  const custos = imiAnual(i) / 12 + (Number(i.condominio) || 0) + (Number(i.outros_custos) || 0) / 12 + premios / 12 + gestao;
   let prest = 0;
   if (c) { const e = estadoCredito(c); if (e.divida > 0 || e.renting) prest = Math.max(0, (Number(c.prestacao) || 0) - (Number(c.comparticipacao) || 0)); }
   return { renda, custos, prest, saldo: renda - custos - prest, segs, premios, gestao, c };
 }
 
+/* IMI = VPT (caderneta predial) × taxa do município. Na habitação própria permanente
+   desconta o IMI Familiar. As prestações dependem do total do ano (por contribuinte):
+   até 100 € em maio; até 500 € em maio e novembro; mais de 500 € em maio, agosto e novembro.
+   Taxas aprovadas pelos municípios para o IMI de 2025 (pago em 2026): confirmar todos os anos. */
+const TAXAS_IMI = { 'Braga': 0.32, 'Loulé': 0.30 };
+const TAXA_IMI_RUSTICO = 0.8;
+const IMI_FAMILIAR = [0, 30, 70, 140];
+const TAXA_AIMI_EMPRESA = 0.4; // empresas: 0,4% sobre a soma dos VPT habitacionais, pago em setembro
+const MESES_LONGOS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+function municipioConhecido(m) { const n = norm(String(m || '').trim()); return Object.keys(TAXAS_IMI).find(k => norm(k) === n) || null; }
+function taxaImi(i) {
+  const t = numPt(i.imi_taxa == null ? '' : String(i.imi_taxa), true);
+  if (isFinite(t) && t >= 0) return t;
+  const k = municipioConhecido(i.municipio); return k ? TAXAS_IMI[k] : null;
+}
+function imiCalculado(i) {
+  const vpt = numPt(i.vpt == null ? '' : String(i.vpt)), taxa = taxaImi(i);
+  if (!(vpt > 0) || taxa == null) return null;
+  let v = vpt * taxa / 100;
+  if (i.imi_hpp) v -= IMI_FAMILIAR[Math.min(3, Math.max(0, Number(i.imi_dependentes) || 0))];
+  return Math.max(0, Math.round(v * 100) / 100);
+}
+function imiAnual(i) { const c = i.imi_fixo ? null : imiCalculado(i); return c != null ? c : (Number(i.imi) || 0); }
+function prestacoesImi(total) {
+  const t = Math.round(total * 100) / 100, r2 = (v) => Math.round(v * 100) / 100;
+  if (!(t > 0)) return [];
+  if (t <= 100) return [[4, t]];
+  if (t <= 500) { const a = r2(t / 2); return [[4, a], [10, r2(t - a)]]; }
+  const a = r2(t / 3); return [[4, a], [7, a], [10, r2(t - 2 * a)]];
+}
+function mesesImiTxt(ps) { const m = ps.map(p => MESES_LONGOS[p[0]]); return m.length > 1 ? m.slice(0, -1).join(', ') + ' e ' + m[m.length - 1] : m[0] || ''; }
+/* titulares: cada um recebe a sua nota de cobrança (metade do IMI de cada imóvel que têm em conjunto).
+   Em branco: dois titulares no espaço pessoal, um na empresa. */
+function titularesImi(i) { const t = Number(i.imi_titulares); return t === 1 || t === 2 ? t : (eEmpresa() ? 1 : 2); }
+/* plano do ano: as prestações contam-se pelo total de cada nota de cobrança */
+function planoImi() {
+  const h = hoje0(), ano = h.getFullYear() + (h.getMonth() === 11 ? 1 : 0), r2 = (v) => Math.round(v * 100) / 100;
+  const lista = (S.imoveis || []).map(i => ({ i, v: imiAnual(i), t: titularesImi(i) })).filter(x => x.v > 0);
+  const total = r2(lista.reduce((s, x) => s + x.v, 0));
+  const a = r2(lista.reduce((s, x) => s + (x.t === 2 ? x.v / 2 : x.v), 0)), b = r2(lista.reduce((s, x) => s + (x.t === 2 ? x.v / 2 : 0), 0));
+  const notas = [a, b].filter(v => v > 0).map(t => ({ total: t, prest: prestacoesImi(t) }));
+  const meses = {};
+  notas.forEach((n, k) => n.prest.forEach((p, j) => { (meses[p[0]] = meses[p[0]] || []).push({ nota: k, valor: p[1], ordem: j + 1, de: n.prest.length }); }));
+  const pagamentos = Object.keys(meses).map(Number).sort((x, y) => x - y).map(m => ({ mes: m, partes: meses[m], valor: r2(meses[m].reduce((s, p) => s + p.valor, 0)) }));
+  const vptHab = (S.imoveis || []).filter(i => i.habitacao !== false && !(Number(i.imi_taxa) >= TAXA_IMI_RUSTICO)).reduce((t, i) => t + (Number(i.vpt) || 0), 0);
+  const aimi = eEmpresa() && vptHab > 0 ? Math.round(vptHab * TAXA_AIMI_EMPRESA) / 100 : 0;
+  return { ano, lista, total, notas, pagamentos, aimi, vptHab, semDados: (S.imoveis || []).filter(i => i.ativo !== false && !(imiAnual(i) > 0)) };
+}
+/* como se divide um pagamento pelas notas (texto com HTML) */
+function partesImiTxt(pg, notas) {
+  if (notas.length < 2) return pg.partes[0].de > 1 ? pg.partes[0].ordem + '.ª prestação' : 'pagamento único';
+  if (pg.partes.length === 2 && Math.abs(pg.partes[0].valor - pg.partes[1].valor) < 0.01) return eur(pg.partes[0].valor) + ' em cada NIF';
+  return pg.partes.map(p => (p.nota === 0 ? '1.º titular ' : '2.º titular ') + eur(p.valor)).join(' · ');
+}
+function alertasImi() {
+  const p = planoImi(), out = [], h = hoje0(), y = p.ano;
+  const quando = (n) => n === 0 ? 'hoje' : n === 1 ? 'amanhã' : 'daqui a ' + n + ' dias';
+  const avisa = (mes, texto) => {
+    const ini = new Date(y, mes, 1), fim = new Date(y, mes + 1, 0), n = diasAte(fim);
+    if (n < 0 || diasAte(ini) > 15) return;
+    out.push([n <= 10 ? 2 : 1, `${texto} Paga-se até ${dataTxt(fim)} (${quando(n)}); a referência está no Portal das Finanças.`]);
+  };
+  p.pagamentos.forEach(pg => avisa(pg.mes, `IMI de ${y - 1}: ${eur(pg.valor)} (${partesImiTxt(pg, p.notas)}).${pg.partes.length > 1 ? ' Entra no Portal com os dois NIFs.' : ''}`));
+  if (p.aimi > 0) avisa(8, `AIMI de ${y}: ${eur(p.aimi)}.`);
+  if (!eEmpresa() && p.vptHab > 600000) out.push([1, `A soma dos VPT passa os 600 000 €: pode haver AIMI a pagar em setembro. Confirma no Portal das Finanças.`]);
+  if (h.getMonth() === 3) out.push([1, `Em abril saem as notas de cobrança do IMI. Se o valor for diferente da estimativa, escreve-o no imóvel em «Usar o valor da nota de cobrança».`]);
+  return out;
+}
+/* calendário: uma data por mês de pagamento, com alarmes 15 e 3 dias antes */
+function icsImi() {
+  const p = planoImi(), y = p.ano, d8 = (d) => d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate());
+  const txt = (s) => String(s || '').replace(/[\;,]/g, m => '\\' + m).replace(/\n/g, '\\n');
+  const v2 = (v) => v.toFixed(2).replace('.', ',') + ' €';
+  const itens = p.pagamentos.map(pg => [pg.mes, `IMI ${y - 1} (${v2(pg.valor)})`, partesImiTxt(pg, p.notas).replace(/<[^>]+>/g, '') + (pg.partes.length > 1 ? ' · entrar com os dois NIFs' : '')]);
+  if (p.aimi > 0) itens.push([8, `AIMI ${y} (${v2(p.aimi)})`, '']);
+  const ev = itens.filter(x => diasAte(new Date(y, x[0] + 1, 0)) >= 0).map(([m, tit, det]) => { const d = new Date(y, m + 1, 0), fim = new Date(d.getTime() + 864e5);
+    return ['BEGIN:VEVENT', 'UID:imi-' + S.ag.id + '-' + y + '-' + m + '@despesas-casa', 'DTSTAMP:' + d8(new Date()) + 'T000000Z', 'DTSTART;VALUE=DATE:' + d8(d), 'DTEND;VALUE=DATE:' + d8(fim),
+      'SUMMARY:' + txt('Último dia: ' + tit), 'DESCRIPTION:' + txt([S.ag.nome, det, 'referência no Portal das Finanças'].filter(Boolean).join(' · ')),
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + txt(tit + ' daqui a 15 dias'), 'TRIGGER:-P15D', 'END:VALARM',
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + txt(tit + ' daqui a 3 dias'), 'TRIGGER:-P3D', 'END:VALARM', 'END:VEVENT'].join('\r\n'); });
+  return ev.length ? ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Despesas da Casa//IMI//PT', 'CALSCALE:GREGORIAN', ...ev, 'END:VCALENDAR'].join('\r\n') : '';
+}
+function vImiResumo() {
+  const p = planoImi(); if (!(p.total > 0) && !(p.aimi > 0)) return '';
+  const linha = (m, v, t) => { const fim = new Date(p.ano, m + 1, 0), n = diasAte(fim);
+    return `<div class="row between small" style="align-items:flex-start"><span>${MESES_LONGOS[m][0].toUpperCase() + MESES_LONGOS[m].slice(1)} <span class="muted">· ${t}</span></span><span class="${n >= 0 && n <= 30 ? 'aviso-txt' : n < 0 ? 'muted' : ''}" style="white-space:nowrap">${eur(v)}${n < 0 ? ' · já passou' : ''}</span></div>`; };
+  const iguais = p.notas.length === 2 && Math.abs(p.notas[0].total - p.notas[1].total) < 0.01;
+  return `<div class="card stack" style="gap:8px"><b class="row" style="gap:8px">${ico('bank', 18)}IMI de ${p.ano - 1} (paga-se em ${p.ano})</b>
+    ${p.pagamentos.map(pg => linha(pg.mes, pg.valor, partesImiTxt(pg, p.notas))).join('')}
+    ${p.aimi > 0 ? linha(8, p.aimi, 'AIMI da empresa') : ''}
+    ${p.notas.length === 2 ? `<span class="muted small">Duas notas de cobrança, uma por NIF${iguais ? ': ' + eur(p.notas[0].total) + ' cada' : ': ' + eur(p.notas[0].total) + ' e ' + eur(p.notas[1].total)}. As prestações contam o total de cada nota.</span>` : ''}
+    <div class="muted small">${p.lista.map(x => esc(x.i.nome) + ' ' + eur(x.v)).join(' · ')}${p.semDados.length ? ` · sem IMI indicado: ${p.semDados.map(i => esc(i.nome)).join(', ')}` : ''}</div>
+    <span class="muted small">Estimativa: VPT × taxa do município${p.lista.some(x => x.i.imi_hpp) ? ', menos o IMI Familiar' : ''}. O valor certo vem nas notas de cobrança (abril).</span>
+    <button class="link" style="align-self:flex-start" data-act="calendarioImi">${ico('calendar', 15)} Lembretes no calendário</button></div>`;
+}
+
+/* caderneta predial (PDF do Portal das Finanças): lida neste aparelho, nada é enviado */
+function interpretarCaderneta(t) {
+  t = String(t || '').replace(/\s+/g, ' ');
+  const o = {}, m1 = (re) => { const m = t.match(re); return m ? m[1].trim() : null; };
+  const art = m1(/ARTIGO\s+MATRICIAL\s*(?:N\.?\s*[ºo°]?)?\s*:?\s*(\d{1,7})/i);
+  const fr = m1(/FRAC[CÇ][AÃ]O(?:\s+AUT[OÓ]NOMA)?\s*:\s*([A-Z]{1,3})\b/i);
+  if (art) o.artigo_matricial = art + (fr ? '-' + fr.toUpperCase() : '');
+  const vpt = m1(/Valor\s+patrimonial\s+(?:actual|atual)[^0-9€]{0,40}€?\s*([0-9][0-9.\s]*,\d{2})/i) || m1(/Valor\s+patrimonial[^0-9€]{0,40}€?\s*([0-9][0-9.\s]*,\d{2})/i);
+  if (vpt) { const v = numPt(vpt); if (v > 0) o.vpt = v; }
+  const ano = m1(/Determinado\s+no\s+ano\s*:?\s*(\d{4})/i); if (ano) o.vpt_ano = Number(ano);
+  const conc = m1(/CONCELHO\s*:?\s*(?:\d+\s*-\s*)?([A-ZÀ-Ýa-zà-ý' .-]+?)\s+(?:FREGUESIA|DISTRITO|ARTIGO|$)/);
+  if (conc) o.municipio = conc.toLowerCase().replace(/(^|[\s-])(\p{L})/gu, (a, b, c) => b + c.toUpperCase()).replace(/\b(De|Da|Do|Dos|Das|E)\b/g, w => w.toLowerCase()).slice(0, 40);
+  const af = m1(/Afe[cç]?ta[cç][aã]o\s*:?\s*([A-Za-zÀ-ý ]{3,40}?)(?:\s+(?:N\.?[ºo°]|Tipologia|Permilagem|Área|Area|Valor)|$)/i);
+  if (af) o.habitacao = /habita/i.test(af);
+  if (/CADERNETA\s+PREDIAL\s+R[ÚU]STICA/i.test(t)) { o.rustico = true; o.habitacao = false; }
+  return o.artigo_matricial || o.vpt ? o : null;
+}
+async function lerCaderneta(file) {
+  await carregarScript(PDFJS_URL);
+  const lib = window.pdfjsLib; lib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
+  const pdf = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
+  let txt = '';
+  for (let n = 1; n <= Math.min(3, pdf.numPages); n++) {
+    const c = await (await pdf.getPage(n)).getTextContent();
+    txt += c.items.map(x => x.str).join(' ') + '\n';
+  }
+  return interpretarCaderneta(txt);
+}
+async function aplicarCaderneta(file) {
+  if (!S.imoForm) return;
+  if (!ePdf(file)) return toast('Escolhe o PDF da caderneta descarregado do Portal das Finanças.');
+  sincronizarImovel();
+  let o = null;
+  try { o = await lerCaderneta(file); } catch (e) { console.error(e); return toast(e.message || 'Não consegui ler esse PDF'); }
+  const f = S.imoForm; if (!f) return;
+  if (!o) return toast('Não encontrei o artigo nem o VPT neste PDF. É a caderneta predial do Portal das Finanças?');
+  ['artigo_matricial', 'vpt', 'vpt_ano', 'municipio', 'habitacao'].forEach(k => { if (o[k] != null) f[k] = o[k]; });
+  if (o.rustico) f.imi_taxa = TAXA_IMI_RUSTICO;
+  else if (o.municipio && municipioConhecido(o.municipio)) f.imi_taxa = TAXAS_IMI[municipioConhecido(o.municipio)];
+  f.imi_fixo = false;
+  f.novosDocs = (f.novosDocs || []).concat([{ ficheiro: file, tipo: 'caderneta', nome: 'Caderneta predial' + (f.artigo_matricial ? ' ' + f.artigo_matricial : '') }]);
+  const falta = [!o.vpt ? 'VPT' : '', !o.municipio ? 'município' : '', !o.artigo_matricial ? 'artigo' : ''].filter(Boolean);
+  toast('Caderneta lida' + (falta.length ? ': falta confirmar ' + falta.join(', ') : '') + '. Revê os valores e guarda.');
+  render.manterScroll = true; render();
+}
+
+function semArrendamento(i) { return !(Number(i.renda) > 0) && !i.inicio && !i.fim && !i.inquilino; }
 function alertasImovel(i) {
-  if (i.ativo === false) return [];
+  if (i.ativo === false || semArrendamento(i)) return [];
   const out = [], t = termoImovel(i), quando = (n) => n === 0 ? 'hoje' : n === 1 ? 'amanhã' : 'daqui a ' + n + ' dias';
   if (!i.fim) out.push([1, 'Falta a data de fim do contrato: sem ela não há aviso antes da renovação.']);
   else if (i.renovacao_auto !== false) {
@@ -1906,6 +2049,7 @@ function alertasImovel(i) {
 function todosAlertasImoveis() {
   const out = [];
   (S.imoveis || []).forEach(i => alertasImovel(i).forEach(a => out.push({ nivel: a[0], texto: a[1], i })));
+  alertasImi().forEach(a => out.push({ nivel: a[0], texto: a[1], i: { id: '', nome: 'IMI' } }));
   return out.sort((a, b) => b.nivel - a.nivel);
 }
 function resumoImoveis() {
@@ -1936,9 +2080,10 @@ function vImoveis(desk) {
       <div class="metricas">${metrica('Custos', eur(r.custos))}${metrica('Prestações', eur(r.prest))}
         ${metrica('Fica por mês', eur(r.saldo))}${metrica('Por ano', eur(r.saldo * 12))}</div></div>` : ''}
     ${al.length ? `<div class="card stack seg-alertas" style="gap:10px"><b class="row" style="gap:8px">${ico('alert', 18)}${al.length} ${al.length === 1 ? 'alerta' : 'alertas'}</b>
-      ${al.map(a => `<button class="seg-alerta n${a.nivel}" data-act="${podeEscrever() ? 'editarImovel' : 'nada'}" data-id="${a.i.id}"><b>${esc(a.i.nome)}</b><span>${a.texto}</span></button>`).join('')}</div>` : ''}
+      ${al.map(a => `<button class="seg-alerta n${a.nivel}" data-act="${podeEscrever() && a.i.id ? 'editarImovel' : 'nada'}" data-id="${a.i.id}"><b>${esc(a.i.nome)}</b><span>${a.texto}</span></button>`).join('')}</div>` : ''}
     ${r.prazos.length ? `<div class="card stack" style="gap:8px"><b class="row" style="gap:8px">${ico('calendar', 18)}Próximos prazos</b>
       ${r.prazos.slice(0, 6).map(x => { const n = diasAte(x.d); return `<div class="row between small"><span class="ellip">${esc(x.i.nome)} <span class="muted">· ${x.oposicao ? 'avisar se não renovar' : 'fim do contrato'}</span></span><span class="${n <= 30 ? 'aviso-txt' : 'muted'}" style="white-space:nowrap">${esc(dataTxt(x.d))} · ${n} dias</span></div>`; }).join('')}</div>` : ''}
+    ${vImiResumo()}
     ${ativos.map(cartaoImovel).join('')}
     ${fechados.length ? `<div class="dayhead">Já não arrendados</div>${fechados.map(cartaoImovel).join('')}` : ''}
     <div class="muted small" style="text-align:center">Valores antes de IRS. Os juros do crédito não se deduzem às rendas; o IMI, o condomínio, o seguro e a gestão sim.</div>
@@ -1948,7 +2093,8 @@ function vImoveis(desk) {
 function cartaoImovel(i) {
   const t = termoImovel(i), k = contasImovel(i), al = alertasImovel(i), atu = proxAtualizacao(i);
   const sub = [i.inquilino, i.morada].filter(Boolean).map(esc).join(' · ');
-  const custos = [Number(i.imi) > 0 ? 'IMI ' + eur(i.imi) + '/ano' : '', Number(i.condominio) > 0 ? 'Condomínio ' + eur(i.condominio) + '/mês' : '',
+  const imiV = imiAnual(i), imiP = imiV > 0 ? planoImi().pagamentos.map(pg => [pg.mes]) : [];
+  const custos = [imiV > 0 ? 'IMI ' + eur(imiV) + '/ano' : '', Number(i.condominio) > 0 ? 'Condomínio ' + eur(i.condominio) + '/mês' : '',
     k.segs.length ? (k.segs.length === 1 ? 'Seguro ' : 'Seguros ') + eur(k.premios) + '/ano' : '', k.gestao > 0 ? 'Gestão ' + eur(k.gestao) + '/mês' : '', Number(i.outros_custos) > 0 ? esc(i.outros_desc || 'Outros') + ' ' + eur(i.outros_custos) + '/ano' : ''].filter(Boolean);
   return `<div class="card stack ${i.ativo === false ? 'arch' : ''}" style="gap:12px">
     <div class="row between" style="align-items:flex-start">
@@ -1957,11 +2103,11 @@ function cartaoImovel(i) {
       ${podeEscrever() ? `<button class="link" data-act="editarImovel" data-id="${i.id}" aria-label="Editar ${esc(i.nome)}">Editar</button>` : ''}
     </div>
     <div class="metricas">
-      ${metrica('Renda', eur(i.renda) + ' <span class="muted small">/mês · dia ' + Number(i.dia_pagamento || 8) + '</span>')}
-      ${metrica('Fica por mês', eur(k.saldo))}
+      ${semArrendamento(i) ? metrica('Renda', '<span class="muted">Não arrendado</span>') : metrica('Renda', eur(i.renda) + ' <span class="muted small">/mês · dia ' + Number(i.dia_pagamento || 8) + '</span>')}
+      ${metrica(semArrendamento(i) ? 'Custa por mês' : 'Fica por mês', eur(semArrendamento(i) ? -k.saldo : k.saldo))}
       ${metrica('Custos', eur(k.custos) + ' <span class="muted small">/mês</span>')}
       ${k.c ? metrica('Prestação', eur(k.prest) + ' <span class="muted small">/mês</span>') : metrica('Por ano', eur(k.saldo * 12))}
-      ${metrica(i.renovacao_auto !== false ? 'Renova a' : 'Termina a', esc(dataTxt(t.fim)))}
+      ${semArrendamento(i) ? '' : metrica(i.renovacao_auto !== false ? 'Renova a' : 'Termina a', esc(dataTxt(t.fim)))}
       ${i.renovacao_auto !== false && t.prazo ? metrica('Avisar até', esc(dataTxt(t.prazo))) : ''}
     </div>
     ${[custos.length ? ico('wallet', 14) + ' ' + custos.join(' · ') : '',
@@ -1970,6 +2116,7 @@ function cartaoImovel(i) {
        k.c ? ico('bank', 14) + ' Crédito ' + esc(k.c.nome) + ' · em dívida ' + eur(estadoCredito(k.c).divida) : '',
        i.inicio ? ico('calendar', 14) + ' Contrato desde ' + esc(dataTxt(dataDe(i.inicio))) + (i.renovacao_auto !== false ? ' · renova por ' + mesesRenovacao(i) + ' meses' + (t.renovacoes ? ' (já renovou ' + t.renovacoes + (t.renovacoes === 1 ? ' vez)' : ' vezes)') : '') : ' · sem renovação automática') : '',
        i.atualiza_renda !== false && atu ? ico('chart', 14) + ' Próxima atualização da renda: ' + esc(dataTxt(atu)) : '',
+       Number(i.vpt) > 0 || i.artigo_matricial ? ico('bank', 14) + ' ' + [i.artigo_matricial ? 'Artigo ' + esc(i.artigo_matricial) : '', i.municipio ? esc(i.municipio) : '', Number(i.vpt) > 0 ? 'VPT ' + eur(i.vpt) + (i.vpt_ano ? ' (' + Number(i.vpt_ano) + ')' : '') : '', taxaImi(i) != null && !i.imi_fixo ? 'taxa ' + numTxt(taxaImi(i)) + '%' : '', i.imi_fixo ? 'valor da nota de cobrança' : '', imiV > 0 ? (titularesImi(i) === 2 ? 'dois titulares (' + eur(imiV / 2) + ' cada)' : 'um titular') : '', imiV > 0 && imiP.length ? 'paga-se em ' + mesesImiTxt(imiP) : ''].filter(Boolean).join(' · ') : '',
        Number(i.caucao) > 0 ? ico('check', 14) + ' Caução ' + eur(i.caucao) : '',
        i.contacto ? ico('mail', 14) + ' ' + esc(i.contacto) : '', i.notas ? ico('pencil', 14) + ' ' + esc(i.notas) : '']
        .filter(Boolean).map(x => { const k = x.indexOf('</svg>') + 6; return `<div class="muted small row" style="gap:6px;align-items:flex-start">${x.slice(0, k)}<span>${x.slice(k)}</span></div>`; }).join('')}
@@ -1989,6 +2136,7 @@ function vImovelLado() {
       <b>Como funciona</b>
       <span class="muted">Indica a renda, as datas do contrato e os custos (IMI, condomínio, outros). A app mostra quanto fica por mês depois dos custos e da prestação do crédito.</span>
       <span class="muted">Se o contrato renova sozinho, a app avisa 90 e 30 dias antes do último dia para dizeres ao inquilino que não queres renovar. Também lembra quando podes atualizar a renda.</span>
+      <span class="muted">O IMI calcula-se pelo VPT da caderneta predial e pela taxa do município. A app mostra as prestações do ano (maio, agosto, novembro) e avisa antes de cada uma.</span>
       ${podeEscrever() && !S.imoErro ? `<button class="btn" data-act="novoImovel">${ico('plus', 18)} Adicionar imóvel</button>` : ''}
     </div>`;
 }
@@ -2010,7 +2158,7 @@ function vFormImovel() {
       ${campo('imCont', 'Contacto ' + op, f.contacto, 'maxlength="100" placeholder="Telefone ou email"')}
     </div>
     <div class="row" style="gap:10px;align-items:flex-end">
-      ${campo('imRenda', 'Renda por mês (€)', numTxt(f.renda), 'inputmode="decimal" autocomplete="off" placeholder="750" required')}
+      ${campo('imRenda', 'Renda por mês (€)', numTxt(f.renda), 'inputmode="decimal" autocomplete="off" placeholder="0 se não arrendado"')}
       ${campo('imDia', 'Dia de pagamento', f.dia_pagamento || 8, 'inputmode="numeric" autocomplete="off"')}
     </div>
     <div class="row" style="gap:10px;align-items:flex-end">
@@ -2028,14 +2176,12 @@ function vFormImovel() {
       <label class="row grow" style="gap:10px;cursor:pointer;min-height:46px"><input type="checkbox" id="imAtu" ${f.atualiza_renda !== false ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--accent)"><span class="small"><b>Atualizar renda todos os anos</b></span></label>
     </div>
     <div class="col-titulo" style="margin-top:6px">${ico('wallet', 16)}Custos</div>
-    <div class="row" style="gap:10px;align-items:flex-end">
-      ${campo('imImi', 'IMI por ano (€) ' + op, numTxt(f.imi), 'inputmode="decimal" autocomplete="off"')}
-      ${campo('imCond', 'Condomínio por mês (€) ' + op, numTxt(f.condominio), 'inputmode="decimal" autocomplete="off"')}
-    </div>
+    ${campo('imCond', 'Condomínio por mês (€) ' + op, numTxt(f.condominio), 'inputmode="decimal" autocomplete="off"')}
     <div class="row" style="gap:10px;align-items:flex-end">
       ${campo('imOutDesc', 'Outros custos ' + op, f.outros_desc, 'maxlength="80" placeholder="Manutenção, limpezas…"')}
       ${campo('imOut', 'Valor por ano (€)', numTxt(f.outros_custos), 'inputmode="decimal" autocomplete="off"')}
     </div>
+    ${vImiForm(f, campo)}
     ${vGestoraForm(f, campo)}
     ${segs.length ? `<fieldset class="field" style="border:0;padding:0;margin:0"><legend style="font-weight:600;font-size:14px;margin-bottom:6px">Seguros do imóvel ${op}</legend>
       <div class="card stack" style="gap:2px;padding:6px 12px">${segs.map(s => { const o = outroImo(s), doCred = f.credito_id && s.credito_id === f.credito_id;
@@ -2055,6 +2201,40 @@ function vFormImovel() {
   </form>`;
 }
 
+function vImiForm(f, campo) {
+  const op = '<span style="font-weight:400">(opcional)</span>', conh = municipioConhecido(f.municipio);
+  const munis = [...new Set(Object.keys(TAXAS_IMI).concat((S.imoveis || []).map(i => i.municipio).filter(Boolean)))];
+  const calc = imiCalculado(f), fixo = !!f.imi_fixo, taxaSug = conh ? numTxt(TAXAS_IMI[conh]) : '0,3 a 0,45';
+  return `<div class="col-titulo" style="margin-top:6px">${ico('bank', 16)}IMI</div>
+    <label class="card qr-cta" style="padding:12px"><span class="ic">${ico('file', 20)}</span><span class="grow small"><b>Ler a caderneta predial</b> (PDF do Portal das Finanças): preenche o artigo, o VPT e o município. O PDF é lido neste aparelho e fica guardado nos documentos do imóvel.</span>
+      <input type="file" accept="application/pdf,.pdf" data-caderneta aria-label="Ler caderneta predial"></label>
+    <div class="row" style="gap:10px;align-items:flex-end">
+      ${campo('imArt', 'Artigo matricial ' + op, f.artigo_matricial, 'maxlength="40" autocomplete="off" placeholder="1234-B"')}
+      ${campo('imVpt', 'VPT (€) ' + op, numTxt(f.vpt), 'inputmode="decimal" autocomplete="off" placeholder="Da caderneta"')}
+    </div>
+    <div class="row" style="gap:10px;align-items:flex-end">
+      ${campo('imMun', 'Município ' + op, f.municipio, 'maxlength="40" list="listaMunicipios" autocomplete="off" placeholder="Braga"')}
+      <datalist id="listaMunicipios">${munis.map(m => `<option value="${esc(m)}"></option>`).join('')}</datalist>
+      ${campo('imTaxa', 'Taxa de IMI (%)', numTxt(f.imi_taxa), 'inputmode="decimal" autocomplete="off" placeholder="' + taxaSug + '"')}
+    </div>
+    <div class="field"><label for="imTit">Em nome de</label><select class="input" id="imTit" data-redesenha>${[[1, 'Um titular'], [2, 'Dois titulares (metade cada)']].map(([k, t]) => `<option value="${k}" ${titularesImi(f) === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <span class="muted small">Com dois titulares, cada um recebe a sua nota de cobrança (uma por NIF).</span></div>
+    <label class="row" style="gap:10px;cursor:pointer"><input type="checkbox" id="imHpp" data-redesenha ${f.imi_hpp ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--accent)"><span><b style="font-size:14px">Habitação própria permanente</b><span class="muted small" style="display:block">Desconta o IMI Familiar conforme os dependentes.</span></span></label>
+    ${f.imi_hpp ? `<div class="field"><label for="imDep">Dependentes</label><select class="input" id="imDep" data-redesenha>${['Nenhum', '1 (menos 30 €)', '2 (menos 70 €)', '3 ou mais (menos 140 €)'].map((t, k) => `<option value="${k}" ${Number(f.imi_dependentes || 0) === k ? 'selected' : ''}>${t}</option>`).join('')}</select></div>` : ''}
+    ${eEmpresa() ? `<label class="row" style="gap:10px;cursor:pointer"><input type="checkbox" id="imHab" ${f.habitacao !== false ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--accent)"><span><b style="font-size:14px">Prédio de habitação</b><span class="muted small" style="display:block">Conta para o AIMI da empresa (0,4% do VPT, em setembro). Desmarca em comércio, serviços ou terrenos.</span></span></label>` : ''}
+    <label class="row" style="gap:10px;cursor:pointer"><input type="checkbox" id="imFixo" data-redesenha ${fixo ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--accent)"><span><b style="font-size:14px">Usar o valor da nota de cobrança</b><span class="muted small" style="display:block">Para escrever o valor exato que vem das Finanças (ou 0 se estiver isento).</span></span></label>
+    ${fixo || calc == null ? campo('imImi', 'IMI por ano (€) ' + (fixo ? '' : op), numTxt(f.imi), 'inputmode="decimal" autocomplete="off"') : ''}
+    <span class="muted small" id="imImiPrev">${textoImiPrev(f)}</span>`;
+}
+function textoImiPrev(f) {
+  const calc = imiCalculado(f), fixo = !!f.imi_fixo, conh = municipioConhecido(f.municipio);
+  const v = fixo || calc == null ? numPt(String(f.imi == null ? '' : f.imi)) || 0 : calc, tit = titularesImi(f);
+  const ps = prestacoesImi(v / tit);
+  return (!fixo && calc != null ? 'IMI estimado: <b>' + eur(calc) + '</b> por ano' + (!String(f.imi_taxa == null ? '' : f.imi_taxa).trim() && conh ? ' (taxa de ' + esc(conh) + ': ' + numTxt(TAXAS_IMI[conh]) + '%)' : '') + '.'
+    : fixo ? 'Valor da nota de cobrança.' : 'Indica o VPT e a taxa (ou o município) para a app calcular o IMI.')
+    + (tit === 2 && v > 0 ? ' Cada titular paga ' + eur(v / 2) + '.' : '')
+    + (ps.length ? ' Sozinho, pagava-se em ' + mesesImiTxt(ps) + '; as prestações contam o total de cada nota de cobrança.' : '');
+}
 function vGestoraForm(f, campo) {
   const tem = f.tem_gestora != null ? f.tem_gestora : !!f.gestora_nome, conhecidas = gestorasConhecidas();
   const prev = tem ? comissaoGestao({ renda: numPt(String(f.renda || '')), gestora_nome: f.gestora_nome || 'x', gestora_comissao: numPt(String(f.gestora_comissao || '')), gestora_iva: f.gestora_iva }) : 0;
@@ -2076,7 +2256,8 @@ function sincronizarImovel() {
   const g = (id) => { const e = document.getElementById(id); return e ? (e.type === 'checkbox' ? e.checked : e.value) : undefined; };
   const v = { nome: g('imNome'), morada: g('imMorada'), inquilino: g('imInq'), contacto: g('imCont'), renda: g('imRenda'), dia_pagamento: g('imDia'), inicio: g('imIni'), fim: g('imFim'),
     renovacao_auto: g('imAuto'), renovacao_meses: g('imRenM'), aviso_dias: g('imAviso'), caucao: g('imCaucao'), atualiza_renda: g('imAtu'), imi: g('imImi'), condominio: g('imCond'),
-    outros_desc: g('imOutDesc'), outros_custos: g('imOut'), tem_gestora: g('imGest'), gestora_nome: g('imGNome'), gestora_nif: g('imGNif'), gestora_comissao: g('imGCom'), gestora_iva: g('imGIva'), credito_id: g('imCred'), notas: g('imNotas'), ativo: g('imAtivo') };
+    outros_desc: g('imOutDesc'), outros_custos: g('imOut'), tem_gestora: g('imGest'), gestora_nome: g('imGNome'), gestora_nif: g('imGNif'), gestora_comissao: g('imGCom'), gestora_iva: g('imGIva'), credito_id: g('imCred'), notas: g('imNotas'), ativo: g('imAtivo'),
+    artigo_matricial: g('imArt'), vpt: g('imVpt'), municipio: g('imMun'), imi_taxa: g('imTaxa'), imi_hpp: g('imHpp'), imi_dependentes: g('imDep'), habitacao: g('imHab'), imi_fixo: g('imFixo'), imi_titulares: g('imTit') };
   Object.keys(v).forEach(k => { if (v[k] !== undefined) f[k] = v[k]; });
   fm.querySelectorAll('[data-ndtipo]').forEach(e => { const n = (f.novosDocs || [])[Number(e.dataset.ndtipo)]; if (n && e.value !== '__novo') n.tipo = e.value; });
   fm.querySelectorAll('[data-ndnome]').forEach(e => { const n = (f.novosDocs || [])[Number(e.dataset.ndnome)]; if (n) n.nome = e.value; });
@@ -2096,9 +2277,9 @@ async function guardarImovel() {
   const n = (x) => { const v = numPt(x == null ? '' : String(x)); return isNaN(v) ? null : v; };
   const int = (x) => { const s = String(x == null ? '' : x).trim(); if (!s) return null; const v = Number(s); return Number.isInteger(v) ? v : NaN; };
   const r2 = (v) => Math.round(v * 100) / 100;
-  const nome = String(f.nome || '').trim(), renda = n(f.renda);
+  const nome = String(f.nome || '').trim(), renda = String(f.renda == null ? '' : f.renda).trim() ? n(f.renda) : 0;
   if (!nome) return falha('Dá um nome ao imóvel.');
-  if (renda == null || renda < 0) return falha('Indica a renda por mês.');
+  if (renda == null || renda < 0) return falha('A renda por mês não é válida (põe 0 se não estiver arrendado).');
   const dia = int(f.dia_pagamento), renM = int(f.renovacao_meses), aviso = int(f.aviso_dias);
   if (dia != null && !(dia >= 1 && dia <= 31)) return falha('O dia de pagamento tem de estar entre 1 e 31.');
   if (f.inicio && f.fim && f.fim <= f.inicio) return falha('O fim do contrato tem de ser depois do início.');
@@ -2106,6 +2287,11 @@ async function guardarImovel() {
   if (aviso != null && !(aviso >= 0 && aviso <= 400)) return falha('O aviso tem de ser entre 0 e 400 dias.');
   const vals = { caucao: n(f.caucao), imi: n(f.imi), condominio: n(f.condominio), outros_custos: n(f.outros_custos) };
   if (Object.values(vals).some(v => v != null && v < 0)) return falha('Os valores não podem ser negativos.');
+  const vpt = n(f.vpt), taxa = String(f.imi_taxa == null ? '' : f.imi_taxa).trim() ? numPt(String(f.imi_taxa), true) : null;
+  if (vpt != null && !(vpt >= 0 && vpt <= 1e8)) return falha('O VPT não é válido.');
+  if (taxa != null && !(taxa >= 0 && taxa <= 1.5)) return falha('A taxa de IMI é uma percentagem entre 0 e 1,5 (ex.: 0,32).');
+  const art = String(f.artigo_matricial || '').trim().slice(0, 40), mun = String(f.municipio || '').trim().slice(0, 40);
+  const temImi = vpt != null || taxa != null || art || mun || 'vpt' in f;
   const temG = f.tem_gestora != null ? f.tem_gestora : !!f.gestora_nome;
   const gNome = String(f.gestora_nome || '').trim(), gNif = String(f.gestora_nif || '').replace(/\s/g, ''), gCom = n(f.gestora_comissao);
   if (temG) {
@@ -2119,13 +2305,21 @@ async function guardarImovel() {
     renovacao_meses: auto ? renM : null, aviso_dias: auto ? aviso : null, caucao: vals.caucao != null ? r2(vals.caucao) : null, atualiza_renda: f.atualiza_renda !== false,
     imi: r2(vals.imi || 0), condominio: r2(vals.condominio || 0), outros_custos: r2(vals.outros_custos || 0), outros_desc: String(f.outros_desc || '').trim() || null,
     seguro_ids: idsSegurosImovel(f), seguro_id: idsSegurosImovel(f)[0] || null, credito_id: f.credito_id || null, notas: String(f.notas || '').trim() || null, ativo: f.ativo !== false, atualizado_em: new Date().toISOString() };
+  if (temImi) {
+    const imiInfo = { vpt, imi_taxa: taxa != null ? taxa : (municipioConhecido(mun) ? TAXAS_IMI[municipioConhecido(mun)] : null), municipio: mun || null, imi_hpp: !!f.imi_hpp,
+      imi_dependentes: f.imi_hpp ? Math.min(3, Math.max(0, Number(f.imi_dependentes) || 0)) : 0, imi_fixo: !!f.imi_fixo };
+    const calc = imiCalculado(imiInfo);
+    if (f.imi_titulares != null && String(f.imi_titulares) !== '') imiInfo.imi_titulares = Number(f.imi_titulares) === 1 ? 1 : 2;
+    Object.assign(payload, imiInfo, { artigo_matricial: art || null, vpt_ano: Number(f.vpt_ano) >= 1950 && Number(f.vpt_ano) <= 2100 ? Number(f.vpt_ano) : null,
+      habitacao: f.habitacao !== false, vpt: vpt != null ? r2(vpt) : null, imi: !imiInfo.imi_fixo && calc != null ? calc : payload.imi });
+  }
   if (temG || 'gestora_nome' in f) Object.assign(payload, temG ? { gestora_nome: gNome.slice(0, 80), gestora_nif: gNif || null, gestora_comissao: gCom != null ? r2(gCom) : null, gestora_iva: f.gestora_iva !== false }
     : { gestora_nome: null, gestora_nif: null, gestora_comissao: null, gestora_iva: true });
   const btn = document.querySelector('#fImo button[type=submit]'); if (btn) btn.disabled = true;
   let id = f.id, res;
   if (id) res = await sb.from('imoveis').update(payload).eq('id', id);
   else { res = await sb.from('imoveis').insert(Object.assign({ agregado_id: S.ag.id }, payload)).select('id').single(); if (res.data) id = res.data.id; }
-  if (res.error) { if (btn) btn.disabled = false; if (/gestora/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_gestao.sql no Supabase.'); if (/seguro_ids/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_seguros.sql no Supabase.'); return falha(/imoveis|relation|schema cache/i.test(res.error.message || '') ? 'Falta correr o ficheiro sql/imoveis.sql no Supabase.' : (res.error.message || 'Não consegui guardar.')); }
+  if (res.error) { if (btn) btn.disabled = false; if (/imi_titulares/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_titulares.sql no Supabase.'); if (/vpt|imi_|municipio|artigo_matricial|habitacao/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_imi.sql no Supabase.'); if (/gestora/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_gestao.sql no Supabase.'); if (/seguro_ids/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_seguros.sql no Supabase.'); return falha(/imoveis|relation|schema cache/i.test(res.error.message || '') ? 'Falta correr o ficheiro sql/imoveis.sql no Supabase.' : (res.error.message || 'Não consegui guardar.')); }
   if (f.novoContrato && id) {
     try {
       const p = await prepararAnexo(f.novoContrato);
@@ -3148,6 +3342,12 @@ const A = {
     const a = document.createElement('a'); a.href = url; a.download = 'imovel-' + norm(i.nome).replace(/[^a-z0-9]+/g, '-') + '.ics'; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   },
+  calendarioImi: () => {
+    const ics = icsImi(); if (!ics) return toast('Já não há prestações por pagar este ano.');
+    const url = URL.createObjectURL(new Blob([ics], { type: 'text/calendar;charset=utf-8' }));
+    const a = document.createElement('a'); a.href = url; a.download = 'imi-' + planoImi().ano + '.ics'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  },
   calendarioSeguros: () => descarregarIcs(S.seguros.filter(s => s.ativo !== false && s.renovacao), 'seguros-renovacoes'),
   fecharImport: () => { if (S.imp && !S.imp.pendentes && (S.imp.lin || []).length && !confirm('Sair sem importar? Nada deste ficheiro fica guardado.')) return; S.imp = null; render(); },
   impFiltro: (el) => { S.imp.filtro = el.dataset.f; render.manterScroll = true; render(); },
@@ -3325,6 +3525,8 @@ document.addEventListener('change', (ev) => {
   }
   const di = ev.target.closest('[data-docimo]');
   if (di) { const f = di.files && di.files[0]; di.value = ''; if (f && S.docForm) { if (!ePdf(f) && !/^image\//.test(f.type)) return toast('Só PDF ou fotografias'); lerFormDoc(); S.docForm.ficheiro = f; render.manterScroll = true; render(); } return; }
+  const cd = ev.target.closest('[data-caderneta]');
+  if (cd) { const f = cd.files && cd.files[0]; cd.value = ''; if (f) aplicarCaderneta(f).catch(erro); return; }
   const ct = ev.target.closest('[data-contrato]');
   if (ct) { const f = ct.files && ct.files[0]; ct.value = ''; if (f && S.imoForm) { if (!ePdf(f) && !/^image\//.test(f.type)) return toast('Só PDF ou fotografias'); sincronizarImovel(); S.imoForm.novoContrato = f; render.manterScroll = true; render(); } return; }
   const ex = ev.target.closest('[data-extrato]');
@@ -3430,6 +3632,10 @@ document.addEventListener('input', (ev) => {
     const f = S.imoForm, pv = document.getElementById('imGPrev');
     const v = comissaoGestao({ renda: numPt(String(f.renda || '')), gestora_nome: 'x', gestora_comissao: numPt(String(f.gestora_comissao || '')), gestora_iva: f.gestora_iva });
     if (pv) pv.innerHTML = v > 0 ? 'Comissão: ' + eur(v) + ' por mês · ' + eur(v * 12) + ' por ano' : 'Indica a comissão para ver quanto paga por mês.';
+  }
+  if (['imVpt', 'imMun', 'imTaxa', 'imImi'].includes(t.id) && S.imoForm) {
+    const pv = document.getElementById('imImiPrev'); if (pv) pv.innerHTML = textoImiPrev(S.imoForm);
+    const tx = document.getElementById('imTaxa'), conh = municipioConhecido(S.imoForm.municipio); if (tx && t.id === 'imMun') tx.placeholder = conh ? numTxt(TAXAS_IMI[conh]) : '0,3 a 0,45';
   }
   const er = document.getElementById('imoErr'); if (er) er.textContent = '';
   if (t.dataset.redesenha !== undefined) { render.manterScroll = true; render(); const el = document.getElementById(t.id); if (el) el.focus(); }
