@@ -228,7 +228,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.27';
+const VERSAO = 'v1.28';
 function olhoBtn(v) {
   const p = S.privado, txt = p ? 'Mostrar valores' : 'Esconder valores';
   if (v === 'rail') return `<button data-act="privado" data-v="rail" class="${p ? 'on' : ''}" aria-pressed="${p}" aria-label="${txt}" title="${txt}"><span class="ic">${ico(p ? 'eyeoff' : 'eye', 22)}</span><span>${p ? 'Mostrar' : 'Esconder'}</span></button>`;
@@ -933,7 +933,7 @@ function vLeituraQR(f) {
 }
 
 /* =====================================================================
-   IMPORTAR EXTRATO DO BANCO (CSV ou Excel)
+   IMPORTAR EXTRATO DO BANCO, CARTÃO OU REVOLUT (CSV ou Excel)
    Lê as saídas, atribui categorias (pelo que aprendeu antes e por
    palavras-chave), evita repetidos e deixa o resto "por atribuir".
    ===================================================================== */
@@ -962,9 +962,27 @@ const REGRAS_BANCO = [
 /* movimentos que, por defeito, não se lançam como despesa */
 const IGNORAR_BANCO = [
   [/prestacao|emprestimo|credito habit|cred\.? ?hab|amortizacao|leasing|benz financ|financiamento/, 'Parece uma prestação de crédito: já está em Créditos'],
-  [/levantamento|\blev\b|\batm\b/, 'Levantamento de dinheiro'],
-  [/(trf|transf).*(poupanca|propria|entre contas)/, 'Transferência entre contas tuas']
+  [/levantamento|\blev\b|\batm\b|cash withdrawal/, 'Levantamento de dinheiro'],
+  [/(trf|transf).*(poupanca|propria|entre contas)/, 'Transferência entre contas tuas'],
+  [/\bcart(ao)?\.? ?(de )?cred(ito|\.)?(\b|$)|liq(uidacao|\.)? ?(do |de )?cartao|pagamento (recebido|efetuado)|obrigado pelo pagamento|payment received/,
+    'Pagamento do cartão de crédito: as compras entram pelo extrato do cartão']
 ];
+/* só no extrato do banco: dinheiro que passa para o Revolut (as compras vêm no extrato do Revolut) */
+const IGNORAR_SO_BANCO = [[/revolut/, 'Carregamento do Revolut: as compras entram pelo extrato do Revolut']];
+/* só no extrato do Revolut */
+const IGNORAR_REVOLUT = [
+  [(l) => /exchange|cambio|conversao/.test(l.tipo || ''), 'Câmbio entre moedas no Revolut'],
+  [(l) => /topup|top-up|carregamento/.test(l.tipo || ''), 'Carregamento do Revolut'],
+  [(l) => /\bpocket\b|\bvault\b|\bcofre\b|savings|poupanca/.test(norm(l.original)), 'Passagem para um cofre do Revolut']
+];
+/* porque é que um movimento fica de fora por defeito (ou null) */
+function motivoFora(l, col) {
+  const n = norm(l.original);
+  if (/^compra\b/.test(n) && !/revolut/.test(n)) return null;
+  const r = IGNORAR_BANCO.find(x => x[0].test(n)); if (r) return r[1];
+  if (col && col.rev) { const v = IGNORAR_REVOLUT.find(x => x[0](l)); return v ? v[1] : null; }
+  const b = IGNORAR_SO_BANCO.find(x => x[0].test(n)); return b ? b[1] : null;
+}
 
 async function lerFicheiroExtrato(file) {
   const nome = (file.name || '').toLowerCase();
@@ -1027,15 +1045,18 @@ function detetarColunas(rows) {
     const h = (rows[i] || []).map(n);
     if (h.filter(Boolean).length < 3) continue;
     const idx = (re, excl) => h.findIndex(c => c && re.test(c) && !(excl && excl.test(c)));
-    let data = h.findIndex(c => /^data/.test(c) && /mov|lanc|oper|transa/.test(c));
-    if (data < 0) data = idx(/^data|^date|^dia$/, /valor/);
+    let data = idx(/^started date$|^data de inicio$/);
+    if (data < 0) data = h.findIndex(c => /^data/.test(c) && /mov|lanc|oper|transa/.test(c));
+    if (data < 0) data = idx(/^data|^date|^dia$|date$/, /valor/);
     if (data < 0) data = idx(/^data/);
     const desc = idx(/descri|descritivo|movimento|detalhe|historico|observa|concept|narrat|^texto/, /^data|^tipo/);
     const deb = idx(/debito|debit|saida/, /data|tipo/);
     const cred = idx(/credito|credit|entrada/, /data|tipo|cartao/);
     const mont = idx(/montante|valor|importancia|quantia|amount/, /data|saldo/);
     const dc = idx(/^d\/c$|^dc$|^natureza$|^sinal$/);
-    if (data >= 0 && desc >= 0 && (deb >= 0 || mont >= 0)) return { linha: i, data, desc, deb, cred: deb >= 0 ? cred : -1, mont: deb >= 0 ? -1 : mont, dc: deb >= 0 ? -1 : dc };
+    const tipo = idx(/^type$|^tipo$/), estado = idx(/^state$|^estado$/), moeda = idx(/^currency$|^moeda$/), fee = idx(/^fee$|^comissao$|^taxa$/);
+    const rev = tipo >= 0 && estado >= 0 && moeda >= 0 && h.some(c => /^product$|^produto$|completed date|data de conclusao/.test(c));
+    if (data >= 0 && desc >= 0 && (deb >= 0 || mont >= 0)) return { linha: i, data, desc, deb, cred: deb >= 0 ? cred : -1, mont: deb >= 0 ? -1 : mont, dc: deb >= 0 ? -1 : dc, tipo, estado, moeda, fee: rev ? fee : -1, rev };
   }
   /* sem cabeçalho reconhecível: adivinha pelo conteúdo */
   const amostra = rows.filter(r => r && r.length >= 3).slice(0, 60), nc = Math.max(0, ...amostra.map(r => r.length));
@@ -1090,13 +1111,16 @@ async function emBlocos(lista, fn) {
 /* transforma as linhas do ficheiro em movimentos (só saídas) */
 function movimentosDe(rows, col) {
   const lin = [], vistos = {};
-  let entradas = 0, negativos = 0, positivos = 0;
+  let entradas = 0, negativos = 0, positivos = 0, semEfeito = 0;
   const brutos = [];
-  for (let i = col.linha + 1; i < rows.length && brutos.length < 2000; i++) {
+  const cel = (r, k) => k >= 0 && k != null ? String(r[k] == null ? '' : r[k]).trim() : '';
+  for (let i = col.linha + 1; i < rows.length && brutos.length < 6000; i++) {
     const r = rows[i]; if (!r) continue;
     const data = dataMov(r[col.data]);
     const desc = String(r[col.desc] == null ? '' : r[col.desc]).replace(/\s+/g, ' ').trim();
     if (!data || !desc || /^saldo/i.test(desc)) continue;
+    /* anulados, recusados ou ainda pendentes (Revolut e afins) não contam */
+    if (/revert|declin|fail|cancel|pend|recusad|anulad|falh|devolvid/.test(norm(cel(r, col.estado)))) { semEfeito++; continue; }
     let v;
     if (col.deb >= 0) {
       const d = valorMov(r[col.deb]), c = col.cred >= 0 ? valorMov(r[col.cred]) : NaN;
@@ -1105,8 +1129,10 @@ function movimentosDe(rows, col) {
       v = valorMov(r[col.mont]); if (isNaN(v) || Math.abs(v) < 0.005) continue;
       if (col.dc >= 0) { const s = norm(String(r[col.dc] || '')); v = /^d/.test(s) ? -Math.abs(v) : /^c/.test(s) ? Math.abs(v) : v; }
     }
+    /* comissão do Revolut: vem à parte, em positivo, e também sai da conta */
+    if (col.fee >= 0 && v < 0) { const f = valorMov(r[col.fee]); if (!isNaN(f) && Math.abs(f) > 0.004) v -= Math.abs(f); }
     if (v < 0) negativos++; else positivos++;
-    brutos.push({ data, desc, v });
+    brutos.push({ data, desc, v, moeda: cel(r, col.moeda).toUpperCase(), tipo: norm(cel(r, col.tipo)) });
   }
   /* extratos de cartão às vezes mostram as compras como valores positivos */
   const semSinal = col.deb < 0 && col.dc < 0 && negativos === 0 && positivos > 0;
@@ -1115,13 +1141,13 @@ function movimentosDe(rows, col) {
     const valor = Math.round(Math.abs(b.v) * 100) / 100;
     const base = b.data + '|' + Math.round(valor * 100) + '|' + norm(b.desc).replace(/\s+/g, ' ');
     vistos[base] = (vistos[base] || 0) + 1;
-    lin.push({ hash: base + '#' + vistos[base], data: b.data, valor, original: b.desc.slice(0, 200), desc: limparDesc(b.desc), chave: chaveMov(b.desc), metodo: metodoMov(b.desc), cat: null, sub: null, incluir: true, origem: null, nota: '' });
+    lin.push({ hash: base + '#' + vistos[base], data: b.data, valor, original: b.desc.slice(0, 200), desc: limparDesc(b.desc), chave: chaveMov(b.desc), metodo: col.rev && !metodoMov(b.desc) && /card/.test(b.tipo) ? 'CMB' : metodoMov(b.desc), cat: null, sub: null, incluir: true, origem: null, nota: '', moeda: b.moeda, tipo: b.tipo });
   });
-  return { lin, entradas, semSinal };
+  return { lin, entradas, semSinal, semEfeito };
 }
 
 /* atribui categorias e marca repetidos; usa a base de dados se existir a tabela movimentos */
-async function prepararMovimentos(lin) {
+async function prepararMovimentos(lin, col) {
   let semTabela = false, jaImportados = 0;
   if (lin.length) {
     const r = await emBlocos(lin.map(l => l.hash), (b) => sb.from('movimentos').select('hash').eq('agregado_id', S.ag.id).in('hash', b));
@@ -1146,14 +1172,15 @@ async function prepararMovimentos(lin) {
   }
   const usadas = new Set();
   lin.forEach(l => {
-    const ig = IGNORAR_BANCO.find(x => x[0].test(norm(l.original)));
+    const ig = motivoFora(l, col);
     const ap = aprendido[l.chave];
     const dup = manuais.find(d => !usadas.has(d.id) && Math.abs(Number(d.valor) - l.valor) < 0.005 && Math.abs(dataDe(d.data) - dataDe(l.data)) <= 3 * 864e5);
     if (dup) { usadas.add(dup.id); l.incluir = false; l.nota = 'Já lançada à mão a ' + dataCurta(dup.data) + (dup.descricao ? ' (' + dup.descricao + ')' : ''); l.dup = true; }
     if (ap && ap.estado === 'ignorado') { l.incluir = false; if (!l.nota) l.nota = 'Ignoraste um movimento igual da última vez'; }
     else if (ap && ap.categoria_id && catById(ap.categoria_id)) { l.cat = ap.categoria_id; l.sub = ap.subcategoria_id && subById(ap.subcategoria_id) ? ap.subcategoria_id : null; l.origem = 'aprendido'; }
     if (!l.cat && !(ap && ap.estado === 'ignorado')) { const p = categoriaPorPalavras(l.original); if (p) { l.cat = p.cat; l.sub = p.sub; l.origem = 'palavra'; } }
-    if (ig && !ap && !dup) { l.incluir = false; l.nota = ig[1]; }
+    if (ig && !ap && !dup) { l.incluir = false; l.nota = ig; }
+    if (l.moeda && !/^(EUR|€)$/.test(l.moeda)) { l.incluir = false; l.nota = 'Movimento em ' + l.moeda + ': lança-o à mão com o valor em euros'; }
     const sg = seguroDoMovimento(l.original, l.valor);
     if (sg) { l.seguroId = sg.id; l.info = 'Prémio do seguro ' + sg.nome; if (!l.cat) { const p = categoriaPorPalavras('seguro'); if (p) { l.cat = p.cat; l.sub = p.sub; l.origem = 'palavra'; } } }
   });
@@ -1179,8 +1206,8 @@ async function recalcularExtrato() {
   const im = S.imp;
   if (!im.col) { im.lin = []; return; }
   const m = movimentosDe(im.rows, im.col);
-  const p = await prepararMovimentos(m.lin);
-  Object.assign(im, { lin: p.lin, entradas: m.entradas, semSinal: m.semSinal, semTabela: p.semTabela, jaImportados: p.jaImportados, pendentes: false });
+  const p = await prepararMovimentos(m.lin, im.col);
+  Object.assign(im, { lin: p.lin, entradas: m.entradas, semSinal: m.semSinal, semEfeito: m.semEfeito, semTabela: p.semTabela, jaImportados: p.jaImportados, pendentes: false });
 }
 
 async function carregarPendentes() {
@@ -1218,8 +1245,9 @@ function vImport() {
       </div></details>`;
   const lin = im.lin || [], k = contasImp(im);
   const resumo = im.pendentes ? `<span class="muted">${lin.length} ${lin.length === 1 ? 'movimento do banco ficou' : 'movimentos do banco ficaram'} sem categoria. Escolhe-a e importa.</span>`
-    : `<span class="muted small">${esc(im.nome)} · ${lin.length} ${lin.length === 1 ? 'saída nova' : 'saídas novas'}${lin.length ? ' de ' + esc(dataCurta(lin.map(l => l.data).sort()[0])) + ' a ' + esc(dataCurta(lin.map(l => l.data).sort().pop())) : ''}${im.jaImportados ? ` · ${im.jaImportados} já importadas antes` : ''}${im.entradas ? ` · ${im.entradas} ${im.entradas === 1 ? 'entrada não conta' : 'entradas não contam'}` : ''}</span>`;
+    : `<span class="muted small">${im.col && im.col.rev ? 'Extrato do Revolut · ' : ''}${esc(im.nome)} · ${lin.length} ${lin.length === 1 ? 'saída nova' : 'saídas novas'}${lin.length ? ' de ' + esc(dataCurta(lin.map(l => l.data).sort()[0])) + ' a ' + esc(dataCurta(lin.map(l => l.data).sort().pop())) : ''}${im.jaImportados ? ` · ${im.jaImportados} já importadas antes` : ''}${im.entradas ? ` · ${im.entradas} ${im.entradas === 1 ? 'entrada não conta' : 'entradas não contam'}` : ''}${im.semEfeito ? ` · ${im.semEfeito} ${im.semEfeito === 1 ? 'anulado ou pendente não conta' : 'anulados ou pendentes não contam'}` : ''}</span>`;
   const avisos = [];
+  if ((im.lin || []).some(l => /^(Pagamento do cartão|Carregamento do Revolut:)/.test(l.nota || ''))) avisos.push('Os pagamentos do cartão de crédito e os carregamentos do Revolut ficam de fora, para não contarem duas vezes. Importa também o extrato do cartão e o do Revolut; se não o fizeres, volta a marcá-los.');
   if (im.semSinal) avisos.push('Este ficheiro não distingue entradas de saídas: tratei todos os valores como despesas. Desmarca as que forem entradas.');
   if (im.semTabela) avisos.push(isAdmin() ? 'Para a app aprender as categorias, evitar importar duas vezes e guardar os "por atribuir", corre uma vez o sql/movimentos.sql no Supabase. Até lá, os movimentos sem categoria não se guardam.' : 'Falta o administrador preparar a base de dados para importar extratos (sql/movimentos.sql). Os movimentos sem categoria não se guardam.');
   const filtros = [['todas', 'Todas', lin.length], ['falta', 'Por atribuir', k.falta.length], ['vai', 'Com categoria', k.vai.length], ['fora', 'Fora', k.fora.length]];
@@ -1292,8 +1320,8 @@ function vAlertaPendentes() {
 
 function vCtaExtrato() {
   return `<label class="card qr-cta"><span class="ic">${ico('bank', 22)}</span>
-      <span style="display:flex;flex-direction:column;gap:2px"><b>Importar extrato do banco</b>
-      <span class="muted small">CSV ou Excel: lança várias despesas de uma vez.</span></span>
+      <span style="display:flex;flex-direction:column;gap:2px"><b>Importar extrato</b>
+      <span class="muted small">Banco, cartão ou Revolut, em CSV ou Excel. Cada despesa vai para o seu mês.</span></span>
       <input type="file" accept=".csv,.txt,.xls,.xlsx,.ods,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-extrato aria-label="Importar extrato do banco"></label>`;
 }
 
