@@ -149,7 +149,9 @@ img.avatar{object-fit:cover;display:block}
 .mens-toggle{display:flex;align-items:center;gap:12px;cursor:pointer}.mens-toggle input{width:24px;height:24px;accent-color:var(--accent);flex:0 0 auto}
 .imp-alerta .badge{background:var(--warn);color:#fff}
 .abas-contr button{min-height:42px;font-size:14px;position:relative}
-@media (max-width:420px){.abas-contr{gap:6px}.abas-contr button{font-size:13px;gap:5px;padding:0 4px}}
+.abas-contr button{min-width:0;white-space:nowrap}
+@media (max-width:560px){.abas-contr{gap:5px}.abas-contr button{flex:1 1 auto;font-size:13px;gap:4px;padding:0 6px}.abas-contr button svg{display:none}}
+@media (max-width:360px){.abas-contr button{font-size:12px}}
 .bolinha{min-width:18px;height:18px;border-radius:9px;background:var(--warn);color:#fff;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;padding:0 5px;margin-left:2px}
 .seg-alerta{display:flex;flex-direction:column;gap:2px;text-align:left;border:0;border-left:3px solid var(--sand);background:var(--bg);border-radius:10px;padding:8px 10px;font-size:13px;width:100%}
 .seg-alerta.n2{border-left-color:var(--warn)}
@@ -228,7 +230,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.28';
+const VERSAO = 'v1.30';
 function olhoBtn(v) {
   const p = S.privado, txt = p ? 'Mostrar valores' : 'Esconder valores';
   if (v === 'rail') return `<button data-act="privado" data-v="rail" class="${p ? 'on' : ''}" aria-pressed="${p}" aria-label="${txt}" title="${txt}"><span class="ic">${ico(p ? 'eyeoff' : 'eye', 22)}</span><span>${p ? 'Mostrar' : 'Esconder'}</span></button>`;
@@ -254,7 +256,7 @@ const S = {
   mes: inicioMes(new Date()), tab: 'inicio', casaView: 'main', aberta: null,
   form: null, editId: null, fotos: {}, anexos: {}, anexoUrls: {}, privado: autoPriv(), aCarregar: false, authMsg: '', authModo: 'entrar',
   creditos: [], credErro: null, credForm: null,
-  seguros: [], segErro: null, segForm: null, imoveis: [], imoErro: null, imoForm: null, contrAba: 'creditos', mensais: [], mensErro: null
+  seguros: [], segErro: null, segForm: null, imoveis: [], imoErro: null, imoForm: null, subsDesp: null, subsMarcas: {}, subsSemTabela: false, contrAba: 'creditos', mensais: [], mensErro: null
 };
 const TIPOS_CREDITO = { casa: ['Habitação', 'home'], carro: ['Automóvel', 'car'], pessoal: ['Pessoal', 'wallet'], outro: ['Outro', 'bank'] };
 /* modalidade do contrato: muda os campos do formulário e as contas */
@@ -635,7 +637,9 @@ async function abrirAgregado(id) {
   await Promise.all([carregarBase(), carregarMes(), carregarCreditos(), carregarPendentes(), carregarSeguros(), carregarMensais(), carregarImoveis()]);
   await carregarFotos();
   novoForm();
+  S.subsDesp = null; S.subsMarcas = {};
   render();
+  carregarSubscricoes().then(() => { if (S.ag && S.ag.id === id) { render.manterScroll = true; render(); } }).catch(e => console.warn(e));
 }
 
 async function carregarBase() {
@@ -1307,7 +1311,7 @@ async function importarExtrato() {
   /* mostra o mês com mais despesas importadas */
   if (k.vai.length) { const cont = {}; k.vai.forEach(l => { const m = l.data.slice(0, 7); cont[m] = (cont[m] || 0) + 1; });
     const [y, m] = Object.keys(cont).sort((a, b) => cont[b] - cont[a] || (a < b ? 1 : -1))[0].split('-').map(Number); S.mes = new Date(y, m - 1, 1); }
-  await Promise.all([carregarMes(), carregarPendentes()]);
+  await Promise.all([carregarMes(), carregarPendentes(), carregarSubscricoes()]);
   S.tab = 'inicio'; render();
 }
 
@@ -1524,11 +1528,12 @@ function resumoSeguros() {
 }
 
 function abasContratos() {
-  const a = S.contrAba || 'creditos', nAl = todosAlertasSeguros().filter(x => x.nivel >= 2).length, nIm = todosAlertasImoveis().filter(x => x.nivel >= 2).length;
+  const a = S.contrAba || 'creditos', nAl = todosAlertasSeguros().filter(x => x.nivel >= 2).length, nIm = todosAlertasImoveis().filter(x => x.nivel >= 2).length, nSu = alertasSubscricoes().filter(x => x.nivel >= 2).length;
   return `<div class="seg abas-contr" role="tablist">
     <button data-act="contrAba" data-a="creditos" class="${a === 'creditos' ? 'on' : ''}" role="tab" aria-selected="${a === 'creditos'}">${ico('bank', 17)}Créditos</button>
     <button data-act="contrAba" data-a="seguros" class="${a === 'seguros' ? 'on' : ''}" role="tab" aria-selected="${a === 'seguros'}">${ico('shield', 17)}Seguros${nAl ? `<span class="bolinha">${nAl}</span>` : ''}</button>
-    <button data-act="contrAba" data-a="imoveis" class="${a === 'imoveis' ? 'on' : ''}" role="tab" aria-selected="${a === 'imoveis'}">${ico('key', 17)}Imóveis${nIm ? `<span class="bolinha">${nIm}</span>` : ''}</button></div>`;
+    <button data-act="contrAba" data-a="imoveis" class="${a === 'imoveis' ? 'on' : ''}" role="tab" aria-selected="${a === 'imoveis'}">${ico('key', 17)}Imóveis${nIm ? `<span class="bolinha">${nIm}</span>` : ''}</button>
+    <button data-act="contrAba" data-a="subscricoes" class="${a === 'subscricoes' ? 'on' : ''}" role="tab" aria-selected="${a === 'subscricoes'}">${ico('repeat', 17)}Subscrições${nSu ? `<span class="bolinha">${nSu}</span>` : ''}</button></div>`;
 }
 
 function vSeguros(desk) {
@@ -1855,7 +1860,8 @@ function mesesEntre(a, b) { return (b.getFullYear() - a.getFullYear()) * 12 + b.
 /* duração do prazo inicial em meses (para renovar por igual período) */
 function duracaoImovel(i) {
   if (!i.inicio || !i.fim) return null;
-  const m = mesesEntre(dataDe(i.inicio), dataDe(i.fim));
+  const fim1 = dataDe(i.fim); fim1.setDate(fim1.getDate() + 1);   // contrato de 1/3 a 28/2 = 12 meses
+  const m = mesesEntre(dataDe(i.inicio), fim1);
   return m > 0 ? m : null;
 }
 function mesesRenovacao(i) { return Number(i.renovacao_meses) || duracaoImovel(i) || 12; }
@@ -2053,10 +2059,158 @@ async function aplicarCaderneta(file) {
   render.manterScroll = true; render();
 }
 
+/* =====================================================================
+   LER CONTRATOS (arrendamento e CPCV) — o PDF é lido neste aparelho,
+   nada é enviado. Só funciona com PDF com texto (não com digitalizações).
+   ===================================================================== */
+const MESES_PT = { janeiro: 1, fevereiro: 2, marco: 3, abril: 4, maio: 5, junho: 6, julho: 7, agosto: 8, setembro: 9, outubro: 10, novembro: 11, dezembro: 12 };
+const NUM_PT = { um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, onze: 11, doze: 12, quinze: 15, dezoito: 18, vinte: 20, trinta: 30,
+  'vinte e quatro': 24, 'trinta e seis': 36, quarenta: 40, 'quarenta e cinco': 45, sessenta: 60, noventa: 90, cento: 100, 'cento e vinte': 120, 'cento e oitenta': 180, 'duzentos e quarenta': 240 };
+const RE_DATA_PT = '(\\d{1,2})\\s*(?:\\.?\\s*[ºo°])?\\s+de\\s+(janeiro|fevereiro|mar[cç]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\\s+de\\s+(\\d{4})|(\\d{1,2})[\\/.\\-](\\d{1,2})[\\/.\\-](\\d{4})|(\\d{4})-(\\d{2})-(\\d{2})';
+const RE_VALOR_PT = '(?:€|eur(?:os)?\\.?)?\\s*(\\d{1,3}(?:[.\\s]\\d{3})+(?:,\\d{2})?|\\d+,\\d{2}|\\d{3,})\\s*(?:€|eur(?:os)?)?';
+
+function isoDeMatch(m, k) {
+  let d, mo, y;
+  if (m[k]) { d = +m[k]; mo = MESES_PT[norm(m[k + 1])]; y = +m[k + 2]; }
+  else if (m[k + 3]) { d = +m[k + 3]; mo = +m[k + 4]; y = +m[k + 5]; }
+  else if (m[k + 6]) { y = +m[k + 6]; mo = +m[k + 7]; d = +m[k + 8]; }
+  if (!(y >= 1990 && y <= 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return null;
+  return y + '-' + pad(mo) + '-' + pad(d);
+}
+function isoMais(iso, meses, dias) { const d = dataDe(iso); const r = meses ? somaMeses(d, meses) : new Date(d.getTime()); if (dias) r.setDate(r.getDate() + dias); return r.getFullYear() + '-' + pad(r.getMonth() + 1) + '-' + pad(r.getDate()); }
+/* "1 (um) ano", "12 meses", "cinco anos" → meses */
+function prazoEmMeses(n, unid) {
+  const v = /^\d+$/.test(n) ? Number(n) : NUM_PT[norm(n).trim()];
+  if (!v) return null;
+  return /^ano/.test(norm(unid)) ? v * 12 : v;
+}
+function numPorExtenso(n) { return /^\d+$/.test(n) ? Number(n) : NUM_PT[norm(n).trim()] || null; }
+const RE_N = '(\\d{1,3}|um|uma|dois|duas|tr[eê]s|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|quinze|dezoito|vinte(?: e quatro)?|trinta(?: e seis)?|quarenta(?: e cinco)?|sessenta|noventa|cento(?: e vinte| e oitenta)?|duzentos e quarenta)';
+
+/* frases (para procurar perto de uma palavra) */
+function frasesCom(t, re) { return t.split(/(?<=[.;:])\s+(?=[A-ZÀ-Ý0-9])|\n/).filter(f => re.test(f)); }
+function primeiraData(txt) { const m = new RegExp(RE_DATA_PT, 'i').exec(txt); return m ? isoDeMatch(m, 1) : null; }
+function valorDepois(txt, re) {
+  const m = new RegExp('(?:' + re.source + ')[^0-9€]{0,60}?' + RE_VALOR_PT, 'i').exec(txt);
+  if (!m) return null; const v = numPt(m[m.length - 1]); return v > 0 ? Math.round(v * 100) / 100 : null;
+}
+
+function interpretarArrendamento(t) {
+  t = String(t || '').replace(/[ \t]+/g, ' ');
+  const plano = t.replace(/\s+/g, ' '), o = {};
+  /* início e fim */
+  const ini = new RegExp('(?:in[ií]cio|inicia(?:-se)?|come[cç]a|produz(?:indo|irá)? (?:os seus )?efeitos|com efeitos|entra(?:rá)? em vigor)[^.;]{0,60}?(?:' + RE_DATA_PT + ')', 'i').exec(plano);
+  if (ini) o.inicio = isoDeMatch(ini, 1);
+  const fim = new RegExp('(?:termin\\w*|termo|cessa\\w*|fim do contrato|at[ée] ao dia|at[ée])\\s[^.;]{0,40}?(?:' + RE_DATA_PT + ')', 'i').exec(plano.slice(ini ? ini.index : 0));
+  if (fim) { const f = isoDeMatch(fim, 1); if (f && (!o.inicio || f > o.inicio)) o.fim = f; }
+  /* prazo */
+  const pr = new RegExp('(?:prazo(?: certo)?(?: de dura[cç][aã]o)?|dura[cç][aã]o|celebrado pelo prazo)\\s+(?:[ée]\\s+)?de\\s+' + RE_N + '\\s*(?:\\([^)]{1,40}\\))?\\s*(anos?|meses|m[eê]s)', 'i').exec(plano);
+  if (pr) { const m = prazoEmMeses(pr[1], pr[2]); if (m && m <= 360) o.prazo_meses = m; }
+  if (!o.fim && o.inicio && o.prazo_meses) o.fim = isoMais(o.inicio, o.prazo_meses, -1);
+  /* renovação */
+  const ren = frasesCom(plano, /renov/i).join(' ');
+  if (/n[aã]o (?:se )?renov|n[aã]o (?:[ée] )?renov[aá]vel|sem renova[cç][aã]o|n[aã]o h[aá] lugar a renova/i.test(ren)) o.renovacao_auto = false;
+  else if (/renova(?:-se|r-se-[aá]|ndo-se)?\b[^.]{0,120}(?:autom[aá]tic|sucessiv|iguais per[ií]odos|per[ií]odos? (?:sucessiv|iguais|de))/i.test(ren) || /automaticamente renovado/i.test(ren)) o.renovacao_auto = true;
+  const rp = new RegExp('per[ií]odos?\\s+(?:sucessivos?\\s+)?(?:e\\s+)?(?:iguais\\s+)?de\\s+' + RE_N + '\\s*(?:\\([^)]{1,40}\\))?\\s*(anos?|meses|m[eê]s)', 'i').exec(ren);
+  if (rp) { const m = prazoEmMeses(rp[1], rp[2]); if (m && m <= 120) o.renovacao_meses = m; }
+  else if (/iguais per[ií]odos|per[ií]odos? iguais|igual per[ií]odo/i.test(ren) && o.prazo_meses && o.prazo_meses <= 120) o.renovacao_meses = o.prazo_meses;
+  /* antecedência para o senhorio se opor à renovação */
+  const op = frasesCom(plano, /senhori|locador|primeir[oa] outorgante/i).filter(f => /oposi|renova|denunci/i.test(f)).join(' ');
+  const av = new RegExp('anteced[eê]ncia\\s+(?:m[ií]nima\\s+)?de\\s+' + RE_N + '\\s*(?:\\([^)]{1,40}\\))?\\s*(dias|meses|m[eê]s)', 'i').exec(op);
+  if (av) { const n = numPorExtenso(av[1]); if (n) { const d = /dia/i.test(av[2]) ? n : n * 30; if (d <= 400) o.aviso_dias = d; } }
+  /* renda e dia de pagamento */
+  o.renda = valorDepois(plano, /renda\s+mensal|renda\s+(?:é|e|será)\s+(?:de\s+)?|valor\s+mensal\s+da\s+renda|renda\s+de/) || null;
+  if (!o.renda) { const a = valorDepois(plano, /renda\s+anual/); if (a) o.renda = Math.round(a / 12 * 100) / 100; }
+  if (o.renda && o.renda > 100000) delete o.renda;
+  const dia = /at[ée] ao (?:dia\s+(\d{1,2})|(\w+)\s+dia)\s+(?:[uú]til\s+)?(?:de|do)\s+(?:cada\s+)?m[eê]s/i.exec(plano);
+  if (dia) { const ord = { primeiro: 1, segundo: 2, terceiro: 3, quarto: 4, quinto: 5, sexto: 6, setimo: 7, oitavo: 8, nono: 9, decimo: 10 }; const n = dia[1] ? +dia[1] : ord[norm(dia[2] || '')]; if (n >= 1 && n <= 31) o.dia_pagamento = n; }
+  /* caução */
+  const cau = frasesCom(plano, /cau[cç][aã]o/i).join(' ');
+  const cv = valorDepois(cau, /cau[cç][aã]o/);
+  if (cv && cv < 100000) o.caucao = cv;
+  else { const cr = new RegExp('cau[cç][aã]o[^.]{0,80}?' + RE_N + '\\s*(?:\\([^)]{1,30}\\))?\\s*rendas?', 'i').exec(cau); if (cr && o.renda) { const n = numPorExtenso(cr[1]); if (n && n <= 12) o.caucao = Math.round(n * o.renda * 100) / 100; } }
+  return Object.keys(o).length ? o : null;
+}
+
+function interpretarCpcv(t) {
+  const plano = String(t || '').replace(/\s+/g, ' '), o = {};
+  if (!/promessa|cpcv|promitente/i.test(plano)) return null;
+  o.cpcv_preco = valorDepois(plano, /pre[cç]o(?:\s+(?:global|total))?(?:\s+(?:de|da)\s+(?:venda|compra(?:\s+e\s+venda)?|aquisi[cç][aã]o))?/);
+  /* sinal: "a título de sinal ... X €" ou "X € a título de sinal" */
+  o.cpcv_sinal = valorDepois(plano, /t[ií]tulo\s+de\s+sinal|sinal(?:\s+e\s+princ[ií]pio\s+de\s+pagamento)?\s+(?:no\s+(?:valor|montante)\s+de|de|a\s+quantia\s+de)/);
+  if (!o.cpcv_sinal) { const m = new RegExp(RE_VALOR_PT + '[^.]{0,60}?(?:t[ií]tulo\\s+de\\s+)?sinal', 'i').exec(plano); if (m) { const v = numPt(m[1]); if (v > 0) o.cpcv_sinal = v; } }
+  if (o.cpcv_preco && o.cpcv_sinal && o.cpcv_sinal > o.cpcv_preco) o.cpcv_sinal = null;
+  /* data de assinatura: a última data do documento */
+  const re = new RegExp(RE_DATA_PT, 'gi'), datas = []; let m;
+  while ((m = re.exec(plano))) { const d = isoDeMatch(m, 1); if (d) datas.push(d); }
+  o.cpcv_data = datas[datas.length - 1] || null;
+  /* prazo da escritura */
+  const fe = frasesCom(plano, /escritura|contrato prometido|contrato definitivo/i);
+  for (const f of fe) {
+    const d = new RegExp('(?:at[ée]|no dia|em|data limite|o mais tardar)[^.;]{0,40}?(?:' + RE_DATA_PT + ')', 'i').exec(f);
+    if (d) { o.cpcv_escritura_ate = isoDeMatch(d, 1); break; }
+    const p = new RegExp('prazo\\s+(?:m[aá]ximo\\s+)?de\\s+' + RE_N + '\\s*(?:\\([^)]{1,40}\\))?\\s*(dias|meses|m[eê]s)', 'i').exec(f);
+    if (p && o.cpcv_data) { const n = numPorExtenso(p[1]); if (n) { o.cpcv_escritura_ate = /dia/i.test(p[2]) ? isoMais(o.cpcv_data, 0, n) : isoMais(o.cpcv_data, n, 0); break; } }
+  }
+  if (o.cpcv_escritura_ate && o.cpcv_data === o.cpcv_escritura_ate) o.cpcv_data = datas.filter(d => d !== o.cpcv_escritura_ate).pop() || null;
+  return o.cpcv_preco || o.cpcv_sinal || o.cpcv_escritura_ate ? o : null;
+}
+
+async function textoPdf(file, maxPag) {
+  await carregarScript(PDFJS_URL);
+  const lib = window.pdfjsLib; lib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
+  const pdf = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
+  let txt = '';
+  for (let n = 1; n <= Math.min(maxPag || 20, pdf.numPages); n++) {
+    const c = await (await pdf.getPage(n)).getTextContent();
+    let y = null; c.items.forEach(x => { const yy = x.transform ? Math.round(x.transform[5]) : null; txt += (y != null && yy !== y ? '\n' : ' ') + x.str; y = yy; });
+    txt += '\n';
+  }
+  return txt;
+}
+
+const CAMPOS_ARR = { inicio: 'início', fim: 'fim', renda: 'renda', renovacao_auto: 'renovação', renovacao_meses: 'período de renovação', aviso_dias: 'pré-aviso', dia_pagamento: 'dia de pagamento', caucao: 'caução' };
+const CAMPOS_CPCV = { cpcv_preco: 'preço', cpcv_sinal: 'sinal', cpcv_data: 'data de assinatura', cpcv_escritura_ate: 'prazo da escritura' };
+
+/* lê o contrato escolhido e preenche o formulário; o utilizador confirma e guarda */
+async function lerContratoImovel(file, tipo) {
+  if (!S.imoForm || !ePdf(file)) return false;
+  sincronizarImovel();
+  let txt;
+  try { txt = await textoPdf(file); } catch (e) { console.error(e); toast(e.message || 'Não consegui ler esse PDF'); return false; }
+  const f = S.imoForm; if (!f) return false;
+  if (txt.replace(/\s/g, '').length < 200) { toast('Este PDF é uma digitalização (imagem), sem texto para ler. Ficou anexado; preenche os campos à mão.'); return false; }
+  const ehCpcv = tipo === 'cpcv' || (tipo !== 'arrendamento' && /contrato[- ]promessa|promitente[- ]?(?:vendedor|comprador)/i.test(txt) && !/arrendat[aá]rio|inquilino/i.test(txt));
+  const o = ehCpcv ? interpretarCpcv(txt) : interpretarArrendamento(txt);
+  const nomes = ehCpcv ? CAMPOS_CPCV : CAMPOS_ARR;
+  if (!o) { toast('Não encontrei datas nem valores neste contrato. Preenche os campos à mão.'); return false; }
+  const lidos = [];
+  Object.keys(nomes).forEach(k => { if (o[k] != null) { f[k] = o[k]; lidos.push(nomes[k]); } });
+  if (ehCpcv) { f.tem_cpcv = true; if (!f.cpcv_papel) f.cpcv_papel = 'compra'; f.cpcv_feito = false; }
+  const falta = Object.keys(nomes).filter(k => o[k] == null && !(k === 'renovacao_meses' || k === 'caucao' || k === 'dia_pagamento' || k === 'cpcv_data')).map(k => nomes[k]);
+  f.lidoDoContrato = { tipo: ehCpcv ? 'CPCV' : 'contrato de arrendamento', lidos, falta };
+  toast((ehCpcv ? 'CPCV lido' : 'Contrato lido') + (lidos.length ? ': ' + lidos.join(', ') : '') + '. Confirma os valores antes de guardar.');
+  return true;
+}
+
 function semArrendamento(i) { return !(Number(i.renda) > 0) && !i.inicio && !i.fim && !i.inquilino; }
+function temCpcv(i) { return !!(i.cpcv_escritura_ate || Number(i.cpcv_preco) > 0 || Number(i.cpcv_sinal) > 0 || i.cpcv_data); }
+/* CPCV: prazo limite para a escritura */
+function alertasCpcv(i) {
+  if (!temCpcv(i) || i.cpcv_feito) return [];
+  if (!i.cpcv_escritura_ate) return [[1, 'CPCV sem prazo para a escritura: indica-o para a app avisar antes.']];
+  const n = diasAte(dataDe(i.cpcv_escritura_ate)), d = dataTxt(dataDe(i.cpcv_escritura_ate)), compra = i.cpcv_papel !== 'venda';
+  const prep = compra ? 'Confirma o crédito aprovado, o IMT e o Imposto do Selo pagos e a marcação da escritura.' : 'Prepara a certidão permanente, a caderneta, a licença de utilização e o certificado energético.';
+  if (n < 0) return [[3, `O prazo do CPCV para a escritura terminou a ${d}. Se ainda não a fizeste, combina por escrito uma nova data (aditamento) para proteger o sinal.`]];
+  if (n <= 15) return [[3, `A escritura tem de ser feita até ${d} (${n === 0 ? 'hoje' : n === 1 ? 'amanhã' : 'daqui a ' + n + ' dias'}). ${prep}`]];
+  if (n <= 60) return [[2, `Prazo do CPCV para a escritura: ${d} (daqui a ${n} dias). ${prep}`]];
+  return [];
+}
 function alertasImovel(i) {
-  if (i.ativo === false || semArrendamento(i)) return [];
-  const out = [], t = termoImovel(i), quando = (n) => n === 0 ? 'hoje' : n === 1 ? 'amanhã' : 'daqui a ' + n + ' dias';
+  if (i.ativo === false) return [];
+  const cp = alertasCpcv(i);
+  if (semArrendamento(i)) return cp;
+  const out = cp, t = termoImovel(i), quando = (n) => n === 0 ? 'hoje' : n === 1 ? 'amanhã' : 'daqui a ' + n + ' dias';
   if (!i.fim) out.push([1, 'Falta a data de fim do contrato: sem ela não há aviso antes da renovação.']);
   else if (i.renovacao_auto !== false) {
     const n = diasAte(t.prazo), m = mesesRenovacao(i);
@@ -2146,6 +2300,7 @@ function cartaoImovel(i) {
        i.atualiza_renda !== false && atu ? ico('chart', 14) + ' Próxima atualização da renda: ' + esc(dataTxt(atu)) : '',
        Number(i.vpt) > 0 || i.artigo_matricial ? ico('bank', 14) + ' ' + [i.artigo_matricial ? 'Artigo ' + esc(i.artigo_matricial) : '', i.municipio ? esc(i.municipio) : '', Number(i.vpt) > 0 ? 'VPT ' + eur(i.vpt) + (i.vpt_ano ? ' (' + Number(i.vpt_ano) + ')' : '') : '', taxaImi(i) != null && !i.imi_fixo ? 'taxa ' + numTxt(taxaImi(i)) + '%' : '', i.imi_fixo ? 'valor da nota de cobrança' : '', imiV > 0 ? (titularesImi(i) === 2 ? 'dois titulares (' + eur(imiV / 2) + ' cada)' : 'um titular') : '', imiV > 0 && imiP.length ? 'paga-se em ' + mesesImiTxt(imiP) : ''].filter(Boolean).join(' · ') : '',
        Number(i.caucao) > 0 ? ico('check', 14) + ' Caução ' + eur(i.caucao) : '',
+       temCpcv(i) ? ico('file', 14) + ' CPCV (' + (i.cpcv_papel === 'venda' ? 'venda' : 'compra') + ')' + [Number(i.cpcv_preco) > 0 ? 'preço ' + eur(i.cpcv_preco) : '', Number(i.cpcv_sinal) > 0 ? 'sinal ' + eur(i.cpcv_sinal) : '', i.cpcv_data ? 'assinado a ' + esc(dataTxt(dataDe(i.cpcv_data))) : '', i.cpcv_feito ? 'escritura feita' : i.cpcv_escritura_ate ? 'escritura até ' + esc(dataTxt(dataDe(i.cpcv_escritura_ate))) : ''].filter(Boolean).map(x => ' · ' + x).join('') : '',
        i.contacto ? ico('mail', 14) + ' ' + esc(i.contacto) : '', i.notas ? ico('pencil', 14) + ' ' + esc(i.notas) : '']
        .filter(Boolean).map(x => { const k = x.indexOf('</svg>') + 6; return `<div class="muted small row" style="gap:6px;align-items:flex-start">${x.slice(0, k)}<span>${x.slice(k)}</span></div>`; }).join('')}
     ${al.map(a => `<div class="small seg-al n${a[0]}">${ico('alert', 14)}<span>${a[1]}</span></div>`).join('')}
@@ -2164,6 +2319,7 @@ function vImovelLado() {
       <b>Como funciona</b>
       <span class="muted">Indica a renda, as datas do contrato e os custos (IMI, condomínio, outros). A app mostra quanto fica por mês depois dos custos e da prestação do crédito.</span>
       <span class="muted">Se o contrato renova sozinho, a app avisa 90 e 30 dias antes do último dia para dizeres ao inquilino que não queres renovar. Também lembra quando podes atualizar a renda.</span>
+      <span class="muted">Anexa o contrato de arrendamento em PDF e a app preenche as datas, a renda e a renovação. Num CPCV lê o preço, o sinal e o prazo da escritura, e avisa 60 e 15 dias antes. Os PDF são lidos neste aparelho; digitalizações (imagens) não se conseguem ler.</span>
       <span class="muted">O IMI calcula-se pelo VPT da caderneta predial e pela taxa do município. A app mostra as prestações do ano (maio, agosto, novembro) e avisa antes de cada uma.</span>
       ${podeEscrever() && !S.imoErro ? `<button class="btn" data-act="novoImovel">${ico('plus', 18)} Adicionar imóvel</button>` : ''}
     </div>`;
@@ -2219,14 +2375,40 @@ function vFormImovel() {
       <span class="muted small">A prestação é descontada à renda para veres quanto fica por mês.</span></div>` : ''}
     ${campo('imNotas', 'Notas ' + op, f.notas, 'maxlength="300"')}
     <div class="field"><label>Contrato de arrendamento ${op}</label>
-      <label class="card qr-cta" style="padding:12px"><span class="ic">${ico('file', 20)}</span><span class="grow small">${f.novoContrato ? esc(f.novoContrato.name) + ' (guarda-se com o imóvel)' : f.contrato_nome || f.contrato_path ? 'Contrato anexado' + (f.contrato_nome ? ': ' + esc(f.contrato_nome) : '') + '. Escolhe outro para o substituir.' : 'Anexa o PDF ou uma fotografia do contrato.'}</span>
-        <input type="file" accept="application/pdf,.pdf,image/*" data-contrato aria-label="Anexar contrato"></label></div>
+      <label class="card qr-cta" style="padding:12px"><span class="ic">${ico('file', 20)}</span><span class="grow small">${f.novoContrato ? esc(f.novoContrato.name) + ' (guarda-se com o imóvel)' : f.contrato_nome || f.contrato_path ? 'Contrato anexado' + (f.contrato_nome ? ': ' + esc(f.contrato_nome) : '') + '. Escolhe outro para o substituir.' : 'Anexa o PDF do contrato: a app lê o início, o fim, a renda, a renovação e o pré-aviso.'}</span>
+        <input type="file" accept="application/pdf,.pdf,image/*" data-contrato aria-label="Anexar e ler contrato de arrendamento"></label>
+      ${vLidoContrato(f, 'contrato de arrendamento')}</div>
+    ${vCpcvForm(f, campo, data)}
     ${vDocsForm(f, ed)}
     ${ed ? `<label class="row" style="gap:10px;cursor:pointer"><input type="checkbox" id="imAtivo" ${f.ativo !== false ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--accent)"><span><b style="font-size:14px">Arrendado</b><span class="muted small" style="display:block">Desmarca quando o contrato acabar. Fica no histórico.</span></span></label>` : ''}
     <div class="err" id="imoErr" role="alert"></div>
     <button class="btn" type="submit">${ico('check', 18)} ${ed ? 'Guardar alterações' : 'Guardar imóvel'}</button>
     ${ed ? (isAdmin() ? '<button type="button" class="btn danger" data-act="apagarImovel">Apagar imóvel</button>' : '<div class="muted small" style="text-align:center">Só o Admin pode apagar imóveis. Se deixou de estar arrendado, desmarca "Arrendado".</div>') : ''}
   </form>`;
+}
+
+function vLidoContrato(f, tipo) {
+  const l = f.lidoDoContrato; if (!l || l.tipo !== tipo) return '';
+  return `<div class="card small" style="display:flex;gap:8px;align-items:flex-start;padding:10px 12px">${ico('check', 16)}<span>${l.lidos.length ? 'Lido do ' + esc(tipo) + ': ' + esc(l.lidos.join(', ')) + '. Confirma os valores antes de guardar.' : 'Não encontrei dados para preencher.'}${l.falta.length ? ' Não encontrei: ' + esc(l.falta.join(', ')) + '; preenche à mão.' : ''}</span></div>`;
+}
+function vCpcvForm(f, campo, data) {
+  const tem = f.tem_cpcv != null ? f.tem_cpcv : temCpcv(f), op = '<span style="font-weight:400">(opcional)</span>';
+  return `<label class="row" style="gap:10px;cursor:pointer"><input type="checkbox" id="imCpcv" data-redesenha ${tem ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--accent)"><span><b style="font-size:14px">Contrato-promessa (CPCV)</b><span class="muted small" style="display:block">Compra ou venda em curso: a app avisa antes do prazo da escritura.</span></span></label>
+    ${tem ? `<div class="card stack" style="gap:10px;padding:12px">
+      <label class="card qr-cta" style="padding:12px"><span class="ic">${ico('file', 20)}</span><span class="grow small">Ler o CPCV (PDF): a app procura o preço, o sinal, a data de assinatura e o prazo da escritura. O PDF fica guardado nos documentos do imóvel.</span>
+        <input type="file" accept="application/pdf,.pdf" data-cpcv aria-label="Ler CPCV"></label>
+      ${vLidoContrato(f, 'CPCV')}
+      <div class="field"><label for="imCpPapel">Neste CPCV</label><select class="input" id="imCpPapel"><option value="compra" ${f.cpcv_papel !== 'venda' ? 'selected' : ''}>Compro (promitente-comprador)</option><option value="venda" ${f.cpcv_papel === 'venda' ? 'selected' : ''}>Vendo (promitente-vendedor)</option></select></div>
+      <div class="row" style="gap:10px;align-items:flex-end">
+        ${campo('imCpPreco', 'Preço (€) ' + op, numTxt(f.cpcv_preco), 'inputmode="decimal" autocomplete="off"')}
+        ${campo('imCpSinal', 'Sinal (€) ' + op, numTxt(f.cpcv_sinal), 'inputmode="decimal" autocomplete="off"')}
+      </div>
+      <div class="row" style="gap:10px;align-items:flex-end">
+        ${data('imCpData', 'Assinado a ' + op, f.cpcv_data)}
+        ${data('imCpEsc', 'Escritura até', f.cpcv_escritura_ate)}
+      </div>
+      <label class="row" style="gap:10px;cursor:pointer"><input type="checkbox" id="imCpFeito" ${f.cpcv_feito ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--accent)"><span class="small"><b>Escritura feita</b> <span class="muted">(deixa de avisar)</span></span></label>
+    </div>` : ''}`;
 }
 
 function vImiForm(f, campo) {
@@ -2285,7 +2467,8 @@ function sincronizarImovel() {
   const v = { nome: g('imNome'), morada: g('imMorada'), inquilino: g('imInq'), contacto: g('imCont'), renda: g('imRenda'), dia_pagamento: g('imDia'), inicio: g('imIni'), fim: g('imFim'),
     renovacao_auto: g('imAuto'), renovacao_meses: g('imRenM'), aviso_dias: g('imAviso'), caucao: g('imCaucao'), atualiza_renda: g('imAtu'), imi: g('imImi'), condominio: g('imCond'),
     outros_desc: g('imOutDesc'), outros_custos: g('imOut'), tem_gestora: g('imGest'), gestora_nome: g('imGNome'), gestora_nif: g('imGNif'), gestora_comissao: g('imGCom'), gestora_iva: g('imGIva'), credito_id: g('imCred'), notas: g('imNotas'), ativo: g('imAtivo'),
-    artigo_matricial: g('imArt'), vpt: g('imVpt'), municipio: g('imMun'), imi_taxa: g('imTaxa'), imi_hpp: g('imHpp'), imi_dependentes: g('imDep'), habitacao: g('imHab'), imi_fixo: g('imFixo'), imi_titulares: g('imTit') };
+    artigo_matricial: g('imArt'), vpt: g('imVpt'), municipio: g('imMun'), imi_taxa: g('imTaxa'), imi_hpp: g('imHpp'), imi_dependentes: g('imDep'), habitacao: g('imHab'), imi_fixo: g('imFixo'), imi_titulares: g('imTit'),
+    tem_cpcv: g('imCpcv'), cpcv_papel: g('imCpPapel'), cpcv_preco: g('imCpPreco'), cpcv_sinal: g('imCpSinal'), cpcv_data: g('imCpData'), cpcv_escritura_ate: g('imCpEsc'), cpcv_feito: g('imCpFeito') };
   Object.keys(v).forEach(k => { if (v[k] !== undefined) f[k] = v[k]; });
   fm.querySelectorAll('[data-ndtipo]').forEach(e => { const n = (f.novosDocs || [])[Number(e.dataset.ndtipo)]; if (n && e.value !== '__novo') n.tipo = e.value; });
   fm.querySelectorAll('[data-ndnome]').forEach(e => { const n = (f.novosDocs || [])[Number(e.dataset.ndnome)]; if (n) n.nome = e.value; });
@@ -2327,6 +2510,13 @@ async function guardarImovel() {
     if (gNif && !nifValido(gNif)) return falha('O NIF da empresa de gestão não é válido (confirma os 9 dígitos).');
     if (gCom != null && !(gCom >= 0 && gCom <= 100)) return falha('A comissão tem de ser entre 0 e 100%.');
   }
+  const temCp = f.tem_cpcv != null ? !!f.tem_cpcv : temCpcv(f);
+  const cpPreco = n(f.cpcv_preco), cpSinal = n(f.cpcv_sinal);
+  if (temCp) {
+    if ((cpPreco != null && cpPreco < 0) || (cpSinal != null && cpSinal < 0)) return falha('O preço e o sinal do CPCV não podem ser negativos.');
+    if (cpPreco != null && cpSinal != null && cpSinal > cpPreco) return falha('O sinal do CPCV não pode ser maior do que o preço.');
+    if (f.cpcv_data && f.cpcv_escritura_ate && f.cpcv_escritura_ate < f.cpcv_data) return falha('O prazo da escritura tem de ser depois da assinatura do CPCV.');
+  }
   const auto = f.renovacao_auto !== false;
   const payload = { nome, morada: String(f.morada || '').trim() || null, inquilino: String(f.inquilino || '').trim() || null, contacto: String(f.contacto || '').trim() || null,
     renda: r2(renda), dia_pagamento: dia || 8, inicio: f.inicio || null, fim: f.fim || null, renovacao_auto: auto,
@@ -2343,11 +2533,14 @@ async function guardarImovel() {
   }
   if (temG || 'gestora_nome' in f) Object.assign(payload, temG ? { gestora_nome: gNome.slice(0, 80), gestora_nif: gNif || null, gestora_comissao: gCom != null ? r2(gCom) : null, gestora_iva: f.gestora_iva !== false }
     : { gestora_nome: null, gestora_nif: null, gestora_comissao: null, gestora_iva: true });
+  if (temCp || 'cpcv_papel' in f) Object.assign(payload, temCp ? { cpcv_papel: f.cpcv_papel === 'venda' ? 'venda' : 'compra', cpcv_preco: cpPreco != null ? r2(cpPreco) : null, cpcv_sinal: cpSinal != null ? r2(cpSinal) : null,
+      cpcv_data: f.cpcv_data || null, cpcv_escritura_ate: f.cpcv_escritura_ate || null, cpcv_feito: !!f.cpcv_feito }
+    : { cpcv_papel: null, cpcv_preco: null, cpcv_sinal: null, cpcv_data: null, cpcv_escritura_ate: null, cpcv_feito: false });
   const btn = document.querySelector('#fImo button[type=submit]'); if (btn) btn.disabled = true;
   let id = f.id, res;
   if (id) res = await sb.from('imoveis').update(payload).eq('id', id);
   else { res = await sb.from('imoveis').insert(Object.assign({ agregado_id: S.ag.id }, payload)).select('id').single(); if (res.data) id = res.data.id; }
-  if (res.error) { if (btn) btn.disabled = false; if (/imi_titulares/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_titulares.sql no Supabase.'); if (/vpt|imi_|municipio|artigo_matricial|habitacao/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_imi.sql no Supabase.'); if (/gestora/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_gestao.sql no Supabase.'); if (/seguro_ids/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_seguros.sql no Supabase.'); return falha(/imoveis|relation|schema cache/i.test(res.error.message || '') ? 'Falta correr o ficheiro sql/imoveis.sql no Supabase.' : (res.error.message || 'Não consegui guardar.')); }
+  if (res.error) { if (btn) btn.disabled = false; if (/cpcv/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_cpcv.sql no Supabase.'); if (/imi_titulares/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_titulares.sql no Supabase.'); if (/vpt|imi_|municipio|artigo_matricial|habitacao/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_imi.sql no Supabase.'); if (/gestora/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_gestao.sql no Supabase.'); if (/seguro_ids/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_seguros.sql no Supabase.'); return falha(/imoveis|relation|schema cache/i.test(res.error.message || '') ? 'Falta correr o ficheiro sql/imoveis.sql no Supabase.' : (res.error.message || 'Não consegui guardar.')); }
   if (f.novoContrato && id) {
     try {
       const p = await prepararAnexo(f.novoContrato);
@@ -2403,6 +2596,210 @@ function vAlertaImoveis() {
   return `<button class="card atalho imp-alerta" data-act="irImoveis" aria-label="Ver alertas dos imóveis">
     <span class="badge">${ico('key', 20)}</span>
     <span class="grow"><b style="display:block">${al.length} ${al.length === 1 ? 'alerta nos imóveis' : 'alertas nos imóveis'}</b><span class="muted small" style="display:block">${esc(al[0].i.nome)}: ${esc(al[0].texto.replace(/<[^>]+>/g, '').slice(0, 70))}${al[0].texto.length > 70 ? '…' : ''}</span></span>${ico('dir', 18)}</button>`;
+}
+
+/* =====================================================================
+   SUBSCRIÇÕES — descobre nas despesas do último ano os pagamentos que se
+   repetem (mesmo comerciante, valor parecido, todos os meses ou anos).
+   Só as tuas correções ficam guardadas (tabela subscricoes_marcas).
+   ===================================================================== */
+const SUBS_CONHECIDAS = [
+  [/netflix/, 'Netflix'], [/\bhbo\b|hbomax|max\.com/, 'HBO Max'], [/disney/, 'Disney+'], [/spotify/, 'Spotify'],
+  [/icloud/, 'iCloud'], [/apple\.com|itunes|apple (one|music|tv)/, 'Apple'], [/youtube/, 'YouTube Premium'],
+  [/prime video|primevideo|amazon prime|amzn prime/, 'Amazon Prime'], [/\bdazn\b/, 'DAZN'], [/sport ?tv/, 'Sport TV'],
+  [/skyshowtime/, 'SkyShowtime'], [/filmin/, 'Filmin'], [/crunchyroll/, 'Crunchyroll'], [/deezer/, 'Deezer'], [/\btidal\b/, 'Tidal'],
+  [/audible/, 'Audible'], [/kindle unlimited/, 'Kindle Unlimited'], [/playstation|\bpsn\b|sony interactive/, 'PlayStation'],
+  [/xbox|game pass/, 'Xbox'], [/nintendo/, 'Nintendo'], [/microsoft|office ?365|msbill/, 'Microsoft 365'],
+  [/google one|google storage/, 'Google One'], [/adobe/, 'Adobe'], [/dropbox/, 'Dropbox'], [/openai|chatgpt/, 'ChatGPT'],
+  [/anthropic|claude\.ai/, 'Claude'], [/linkedin/, 'LinkedIn'], [/patreon/, 'Patreon'], [/duolingo/, 'Duolingo'], [/strava/, 'Strava'],
+  [/uber one/, 'Uber One'], [/glovo prime/, 'Glovo Prime'], [/bolt plus/, 'Bolt Plus'],
+  [/(premium|metal|plus|ultra) plan fee|revolut (premium|metal|plus|ultra)|plano revolut/, 'Plano Revolut'],
+  [/solinca|fitness hut|holmes place|ginasio|\bgym\b|go fit|virgin active/, 'Ginásio'],
+  [/\bpublico\b|expresso|observador|new york times|economist/, 'Jornal']
+];
+const FREQ_SUB = { mensal: [1, 'Mensal', 'mês'], trimestral: [3, 'Trimestral', '3 meses'], semestral: [6, 'Semestral', '6 meses'], anual: [12, 'Anual', 'ano'] };
+
+function nomeSubConhecida(txt) { const n = ' ' + norm(txt) + ' '; const r = SUBS_CONHECIDAS.find(x => x[0].test(n)); return r ? r[1] : null; }
+function somarMeses(d, n) { const r = new Date(d.getFullYear(), d.getMonth() + n, 1); r.setDate(Math.min(d.getDate(), new Date(r.getFullYear(), r.getMonth() + 1, 0).getDate())); return r; }
+function chaveSub(d) {
+  if (d.descricao) { const k = chaveMov(d.descricao); if (k) return k; }
+  return d.subcategoria_id ? 'sub ' + d.subcategoria_id : null;
+}
+
+async function carregarSubscricoes() {
+  const ag = S.ag && S.ag.id; if (!ag) return;
+  const de = new Date(); de.setDate(de.getDate() - 430);
+  const iso = de.getFullYear() + '-' + pad(de.getMonth() + 1) + '-' + pad(de.getDate());
+  const todas = [];
+  for (let i = 0; i < 30000; i += 1000) {
+    const r = await sb.from('despesas').select('id, data, valor, descricao, categoria_id, subcategoria_id').eq('agregado_id', ag).gte('data', iso).order('data').order('id').range(i, i + 999);
+    if (r.error) { console.warn(r.error); return; }
+    todas.push(...(r.data || [])); if ((r.data || []).length < 1000) break;
+  }
+  const m = await sb.from('subscricoes_marcas').select('chave, estado, frequencia, criado_em').eq('agregado_id', ag);
+  if (!S.ag || S.ag.id !== ag) return;   // mudou de espaço entretanto
+  S.subsDesp = todas; S.subsSemTabela = !!m.error; S.subsMarcas = {};
+  if (!m.error) (m.data || []).forEach(x => { S.subsMarcas[x.chave] = x; });
+}
+
+/* grupos de pagamentos que se repetem */
+function detetarSubscricoes() {
+  const grupos = {};
+  (S.subsDesp || []).forEach(d => { const k = chaveSub(d); if (k) (grupos[k] = grupos[k] || []).push(d); });
+  const out = [], hj = hoje0();
+  Object.keys(grupos).forEach(k => {
+    const lista = grupos[k].sort((a, b) => a.data < b.data ? -1 : a.data > b.data ? 1 : 0);
+    /* separa por valor: a mesma loja pode ter várias subscrições (ex.: Apple) */
+    const cl = [];
+    lista.forEach(d => { const v = Number(d.valor); const c = cl.find(c => Math.abs(c.ult - v) <= Math.max(2, c.ult * 0.3)); if (c) { c.p.push(d); c.ult = v; } else cl.push({ ult: v, p: [d] }); });
+    cl.forEach((c, ci) => {
+      const p = c.p, n = p.length, ult = p[n - 1];
+      const chave = (cl.length > 1 ? k + ' @' + Math.round(Number(p[0].valor)) : k).slice(0, 100);
+      const mk = (S.subsMarcas || {})[chave] || {};
+      const cat = catById(ult.categoria_id), sub = ult.subcategoria_id ? subById(ult.subcategoria_id) : null;
+      const conhecida = nomeSubConhecida(p.map(d => d.descricao || '').join(' ') + ' ' + (sub ? sub.nome : ''));
+      const daCategoria = /subscri|assinat|streaming/.test(norm((cat ? cat.nome : '') + ' ' + (sub ? sub.nome : '')));
+      /* frequência pelos intervalos entre pagamentos */
+      const ints = []; for (let i = 1; i < n; i++) ints.push(Math.round((dataDe(p[i].data) - dataDe(p[i - 1].data)) / 864e5));
+      const med = ints.length ? ints.slice().sort((a, b) => a - b)[Math.floor(ints.length / 2)] : 0;
+      let freq = !ints.length ? null : med >= 24 && med <= 38 ? 'mensal' : med >= 80 && med <= 100 ? 'trimestral' : med >= 170 && med <= 200 ? 'semestral' : med >= 340 && med <= 395 ? 'anual' : null;
+      const regular = freq && ints.filter(x => Math.abs(x - med) <= (freq === 'mensal' ? 8 : 25)).length >= ints.length * 0.7;
+      /* uma loja onde se gasta muitas vezes não é subscrição */
+      const meses = new Set(p.map(d => d.data.slice(0, 7))).size;
+      const loja = !conhecida && (n > meses + 1 || lista.length - n > n);
+      let candidata = regular && !loja && (freq === 'mensal' ? n >= 3 || (conhecida && n >= 2) : n >= 2);
+      if (!candidata && (conhecida || daCategoria) && !loja && !(freq && !regular)) { candidata = true; if (n === 1 || !regular) freq = null; }
+      if (mk.estado === 'sim' || mk.frequencia) candidata = true;
+      if (!candidata) return;
+      if (mk.frequencia) freq = mk.frequencia;
+      const valor = Number(ult.valor), ultData = dataDe(ult.data);
+      const meses1 = freq ? FREQ_SUB[freq][0] : null;
+      const prox = freq ? somarMeses(ultData, meses1) : null;
+      const parada = freq ? (hj - prox) / 864e5 > (freq === 'mensal' ? 20 : 45) : (hj - ultData) / 864e5 > 400;
+      /* última subida de preço (avisa durante 60 dias) */
+      let subiu = null;
+      for (let i = n - 1; i > 0; i--) { const a = Number(p[i - 1].valor), v = Number(p[i].valor); if (Math.abs(v - a) < 0.01) continue;
+        if (v > a && (hj - dataDe(p[i].data)) / 864e5 <= 60) subiu = { de: a, para: v, data: p[i].data }; break; }
+      const cobradaDepois = mk.estado === 'cancelada' && mk.criado_em ? p.filter(d => dataDe(d.data) > new Date(mk.criado_em)).pop() : null;
+      const nome = conhecida || (ult.descricao ? limparDesc(ult.descricao) : sub ? sub.nome : cat ? cat.nome : 'Pagamento');
+      const tipo = conhecida || daCategoria || mk.estado === 'sim' ? 'sub' : 'fixo';
+      out.push({ chave, nome, tipo, freq, valor, mensal: freq ? valor / meses1 : 0, n, primeira: p[0].data, ultima: ult.data, prox, parada, subiu, cobradaDepois, marca: mk.estado || null, cat, sub });
+    });
+  });
+  /* nomes repetidos (ex.: duas assinaturas Apple): junta o valor ao nome */
+  const cont = {}, vez = {}; out.forEach(s => { cont[s.nome] = (cont[s.nome] || 0) + 1; });
+  out.sort((a, b) => a.primeira < b.primeira ? -1 : 1).forEach(s => { if (cont[s.nome] > 1) { vez[s.nome] = (vez[s.nome] || 0) + 1; s.nome += ' ' + vez[s.nome]; } });
+  return out.sort((a, b) => b.mensal - a.mensal || a.nome.localeCompare(b.nome));
+}
+
+function resumoSubscricoes() {
+  const todas = detetarSubscricoes();
+  const ativa = (s) => !s.marca && !s.parada || s.marca === 'sim' && !s.parada;
+  const subs = todas.filter(s => s.tipo === 'sub' && ativa(s) && s.freq);
+  const confirmar = todas.filter(s => ativa(s) && !s.freq);
+  const fixos = todas.filter(s => s.tipo === 'fixo' && ativa(s) && s.freq);
+  const paradas = todas.filter(s => s.parada && s.marca !== 'nao' && s.marca !== 'cancelada');
+  const canceladas = todas.filter(s => s.marca === 'cancelada');
+  const nao = todas.filter(s => s.marca === 'nao');
+  const mensal = subs.reduce((a, s) => a + s.mensal, 0);
+  const proxima = subs.filter(s => s.prox).sort((a, b) => a.prox - b.prox)[0] || null;
+  return { todas, subs, confirmar, fixos, paradas, canceladas, nao, mensal, anual: mensal * 12, fixosMensal: fixos.reduce((a, s) => a + s.mensal, 0), proxima };
+}
+
+function alertasSubscricoes() {
+  if (!S.subsDesp) return [];
+  const r = resumoSubscricoes(), al = [];
+  r.canceladas.forEach(s => { if (s.cobradaDepois) al.push({ s, nivel: 3, texto: `Marcaste como cancelada, mas houve um pagamento de ${eur(s.cobradaDepois.valor)} a ${dataTxt(dataDe(s.cobradaDepois.data))}. Confirma se o cancelamento ficou feito.` }); });
+  [...r.subs, ...r.fixos].forEach(s => {
+    if (s.subiu) al.push({ s, nivel: 2, texto: `O preço subiu de ${eur(s.subiu.de)} para ${eur(s.subiu.para)} (${dataTxt(dataDe(s.subiu.data))}).` });
+    if (s.freq && s.freq !== 'mensal' && s.prox) { const d = diasAte(s.prox); if (d >= 0 && d <= 30) al.push({ s, nivel: d <= 10 ? 3 : 2, texto: `Renova por volta de ${dataTxt(s.prox)} (${eur(s.valor)}). Se já não a usas, cancela antes.` }); }
+  });
+  return al.sort((a, b) => b.nivel - a.nivel);
+}
+
+function vAlertaSubscricoes() {
+  const al = alertasSubscricoes().filter(a => a.nivel >= 2);
+  if (!al.length) return '';
+  return `<button class="card atalho imp-alerta" data-act="irSubscricoes" aria-label="Ver alertas das subscrições">
+    <span class="badge">${ico('repeat', 20)}</span>
+    <span class="grow"><b style="display:block">${al.length} ${al.length === 1 ? 'alerta nas subscrições' : 'alertas nas subscrições'}</b><span class="muted small" style="display:block">${esc(al[0].s.nome)}: ${esc(al[0].texto.replace(/<[^>]+>/g, '').slice(0, 70))}${al[0].texto.replace(/<[^>]+>/g, '').length > 70 ? '…' : ''}</span></span>${ico('dir', 18)}</button>`;
+}
+
+function cartaoSubscricao(s, modo) {
+  const pode = podeEscrever() && !S.subsSemTabela;
+  const k = esc(s.chave);
+  const b = (txt, e, f) => `<button class="link small" data-act="subMarcar" data-k="${k}" ${e ? `data-e="${e}"` : ''} ${f ? `data-f="${f}"` : ''}>${txt}</button>`;
+  const info = [];
+  if (s.freq) info.push(FREQ_SUB[s.freq][1]);
+  info.push(s.n === 1 ? '1 pagamento visto' : s.n + ' pagamentos desde ' + dataTxt(dataDe(s.primeira)));
+  info.push('último a ' + dataTxt(dataDe(s.ultima)));
+  if (s.prox && modo === 'ativa') info.push('próximo ~' + dataTxt(s.prox));
+  let acoes = '';
+  if (pode) {
+    if (modo === 'confirmar') acoes = `<span class="muted small">De quanto em quanto tempo?</span>${b('Mensal', '', 'mensal')}${b('Anual', '', 'anual')}${b('Não é subscrição', 'nao')}`;
+    else if (modo === 'ativa' || modo === 'parada') acoes = `${s.tipo === 'fixo' && s.marca !== 'sim' ? b('É subscrição', 'sim') : ''}${b('Cancelei', 'cancelada')}${b('Não é subscrição', 'nao')}`;
+    else acoes = `<button class="link small" data-act="subRepor" data-k="${k}">Repor</button>`;
+  }
+  const cat = s.cat ? s.cat.nome + (s.sub ? ' › ' + s.sub.nome : '') : '';
+  return `<div class="card stack" style="gap:6px">
+    <div class="row between" style="gap:8px;align-items:baseline"><b class="ellip">${esc(s.nome)}</b>
+      <b style="white-space:nowrap">${eur(s.valor)}${s.freq ? `<span class="muted small" style="font-weight:400"> /${FREQ_SUB[s.freq][2]}</span>` : ''}</b></div>
+    <div class="muted small">${esc(info.join(' · '))}${cat ? ' · ' + esc(cat) : ''}</div>
+    ${s.freq && s.freq !== 'mensal' && modo === 'ativa' ? `<div class="muted small">Dá ${eur(s.mensal)} por mês</div>` : ''}
+    ${s.subiu && modo === 'ativa' ? `<div class="small aviso-txt">${ico('alert', 13)} Subiu de ${eur(s.subiu.de)} para ${eur(s.subiu.para)}</div>` : ''}
+    ${s.cobradaDepois ? `<div class="small aviso-txt">${ico('alert', 13)} Houve um pagamento depois de a marcares como cancelada</div>` : ''}
+    ${acoes ? `<div class="row" style="gap:14px;flex-wrap:wrap;align-items:center">${acoes}</div>` : ''}
+  </div>`;
+}
+
+function vSubscricoes(desk) {
+  const topo = `<div class="row between"><div><div class="muted">${esc(S.ag.nome)}</div><h1>Contratos</h1></div></div>${abasContratos()}`;
+  if (!S.subsDesp) return `<div class="stack">${topo}<div class="card row" style="gap:12px"><span class="spin" aria-hidden="true"></span><span>A procurar subscrições nas despesas…</span></div></div>`;
+  const r = resumoSubscricoes(), al = alertasSubscricoes();
+  const aviso = S.subsSemTabela ? `<div class="card small" style="display:flex;gap:8px;align-items:flex-start">${ico('alert', 16)}<span>${isAdmin() ? 'Para guardares as correções («Não é subscrição», «Cancelei»), corre uma vez o sql/subscricoes.sql no Supabase.' : 'Falta o administrador correr o sql/subscricoes.sql para se poderem guardar correções.'}</span></div>` : '';
+  if (!r.todas.length) return `<div class="stack">${topo}${aviso}<div class="card empty">${ico('repeat', 32)}<b>Ainda não encontrei subscrições</b>
+    <span class="muted">Importa os extratos do banco, dos cartões e do Revolut desde janeiro. A app procura os pagamentos que se repetem todos os meses ou todos os anos (Netflix, Spotify, ginásio…).</span>
+    ${podeEscrever() ? `<button class="btn" data-act="tab" data-t="nova">${ico('bank', 18)} Importar extrato</button>` : ''}</div></div>`;
+  const secao = (titulo, lista, modo, nota) => lista.length ? `<div class="dayhead">${titulo}</div>${nota ? `<div class="muted small">${nota}</div>` : ''}${lista.map(s => cartaoSubscricao(s, modo)).join('')}` : '';
+  return `<div class="stack">${topo}${aviso}
+    <div class="hero"><span class="sub">Subscrições por mês</span><span class="big">${eur(r.mensal)}</span>
+      <div class="metricas">${metrica('Por ano', eur(r.anual))}${metrica('Ativas', String(r.subs.length))}
+        ${metrica('Próxima cobrança', r.proxima ? esc(r.proxima.nome.slice(0, 16)) + ' · ' + esc(dataTxt(r.proxima.prox)) : '—')}${metrica('Outros fixos', r.fixos.length ? eur(r.fixosMensal) + '/mês' : '—')}</div></div>
+    ${al.length ? `<div class="card stack seg-alertas" style="gap:10px"><b class="row" style="gap:8px">${ico('alert', 18)}${al.length} ${al.length === 1 ? 'alerta' : 'alertas'}</b>
+      ${al.map(a => `<div class="seg-alerta n${a.nivel}"><b>${esc(a.s.nome)}</b><span>${a.texto}</span></div>`).join('')}</div>` : ''}
+    ${secao('Subscrições', r.subs, 'ativa')}
+    ${secao('A confirmar', r.confirmar, 'confirmar', 'Parecem subscrições, mas ainda só vi um pagamento (ou pagamentos irregulares). Diz-me a frequência para entrarem nas contas.')}
+    ${secao('Outros pagamentos que se repetem', r.fixos, 'ativa', 'Pagamentos com o mesmo valor todos os meses ou anos. Não contam no total das subscrições.')}
+    ${secao('Deixaram de aparecer', r.paradas, 'parada', 'Não houve pagamento na data esperada. Se as cancelaste, marca-as.')}
+    ${r.canceladas.length || r.nao.length ? `<details class="card"><summary><b>Canceladas e excluídas</b> <span class="muted small">${r.canceladas.length + r.nao.length}</span></summary><div class="stack" style="margin-top:10px">
+      ${r.canceladas.map(s => cartaoSubscricao(s, 'cancelada')).join('')}${r.nao.map(s => cartaoSubscricao(s, 'nao')).join('')}</div></details>` : ''}
+  </div>`;
+}
+
+function vSubscricaoLado() {
+  return `<div class="col-titulo">${ico('repeat', 16)}Subscrições</div>
+    <div class="card stack" style="gap:10px">
+      <b>Como funciona</b>
+      <span class="muted">A app procura nas despesas do último ano os pagamentos que se repetem: o mesmo comerciante, um valor parecido, todos os meses, trimestres ou anos. Netflix, Spotify, Disney+, HBO, iCloud, ginásio e afins são reconhecidos logo pelo nome.</span>
+      <span class="muted">Avisa quando um preço sobe e quando uma subscrição anual está a 30 dias de renovar, para a cancelares a tempo se já não a usas.</span>
+      <span class="muted">Se a app se enganar, carrega em «Não é subscrição». Se cancelares uma, marca «Cancelei»: se voltar a ser cobrada, a app avisa.</span>
+      <span class="muted">Quanto mais meses de extratos importares, melhor a app deteta.</span>
+    </div>`;
+}
+
+async function marcarSubscricao(chave, estado, freq) {
+  const ant = (S.subsMarcas || {})[chave] || {};
+  const reg = { agregado_id: S.ag.id, chave, estado: estado || (freq ? ant.estado || null : null), frequencia: freq || ant.frequencia || null, criado_em: new Date().toISOString() };
+  const r = await sb.from('subscricoes_marcas').upsert(reg, { onConflict: 'agregado_id,chave' });
+  if (r.error) return erro(r.error);
+  S.subsMarcas[chave] = reg;
+  toast(estado === 'nao' ? 'Não volta a aparecer como subscrição' : estado === 'cancelada' ? 'Marcada como cancelada' : estado === 'sim' ? 'Passou para as subscrições' : 'Frequência guardada');
+  render.manterScroll = true; render();
+}
+async function reporSubscricao(chave) {
+  const r = await sb.from('subscricoes_marcas').delete().eq('agregado_id', S.ag.id).eq('chave', chave);
+  if (r.error) return erro(r.error);
+  delete S.subsMarcas[chave]; render.manterScroll = true; render();
 }
 
 /* =====================================================================
@@ -2700,8 +3097,8 @@ function render() {
     let corpo;
     if (emCred) {
       corpo = `<div class="cols c2">
-        <section class="col" data-scroll="creditos">${S.contrAba === 'seguros' ? vSeguros(true) : S.contrAba === 'imoveis' ? vImoveis(true) : vCreditos(true)}</section>
-        <section class="col meio" data-scroll="credform">${S.contrAba === 'seguros' ? vSeguroLado() : S.contrAba === 'imoveis' ? vImovelLado() : vCreditoLado()}</section>
+        <section class="col" data-scroll="creditos">${S.contrAba === 'seguros' ? vSeguros(true) : S.contrAba === 'imoveis' ? vImoveis(true) : S.contrAba === 'subscricoes' ? vSubscricoes(true) : vCreditos(true)}</section>
+        <section class="col meio" data-scroll="credform">${S.contrAba === 'seguros' ? vSeguroLado() : S.contrAba === 'imoveis' ? vImovelLado() : S.contrAba === 'subscricoes' ? vSubscricaoLado() : vCreditoLado()}</section>
       </div>`;
     } else if (!emCasa) {
       corpo = `<div class="cols c3">
@@ -2719,7 +3116,7 @@ function render() {
   } else {
     const tabs = [['inicio', 'Início'], ['nova', S.editId ? 'Editar' : 'Nova'], ['relatorio', 'Relatório'], ['creditos', 'Contratos'], ['casa', eEmpresa() ? 'Empresa' : 'Casa']]
       .filter(t => t[0] !== 'nova' || podeEscrever());
-    const corpo = { inicio: vInicio, nova: vNova, relatorio: vRelatorio, creditos: () => (S.contrAba === 'seguros' ? vSeguros(false) : S.contrAba === 'imoveis' ? vImoveis(false) : vCreditos(false)), casa: vCasa }[S.tab]();
+    const corpo = { inicio: vInicio, nova: vNova, relatorio: vRelatorio, creditos: () => (S.contrAba === 'seguros' ? vSeguros(false) : S.contrAba === 'imoveis' ? vImoveis(false) : S.contrAba === 'subscricoes' ? vSubscricoes(false) : vCreditos(false)), casa: vCasa }[S.tab]();
     appEl.innerHTML = `
       <main class="content" id="content" data-scroll="m-${S.tab}"><div class="barra-olho">${seletorEspacos(false)}${olhoBtn('topo')}</div>${corpo}</main>
       <nav class="tabs">${tabs.map(t => `<button data-act="tab" data-t="${t[0]}" class="${S.tab === t[0] ? 'on' : ''} ${t[0] === 'nova' && S.tab !== 'nova' ? 'plus' : ''}" aria-label="${t[1]}"><span class="ic">${ICON[t[0]]}</span><span>${t[1]}</span></button>`).join('')}</nav>`;
@@ -2776,6 +3173,7 @@ function vInicio() {
     ${vAlertaPendentes()}
     ${vAlertaSeguros()}
     ${vAlertaImoveis()}
+    ${vAlertaSubscricoes()}
     ${(() => { const r = resumoCreditos(); if (!r.n) return '';
       return `<button class="card atalho" data-act="tab" data-t="creditos" aria-label="Ver créditos">
         <span class="badge" style="background:var(--accent-soft);color:var(--accent)">${ico('bank', 21)}</span>
@@ -3293,7 +3691,11 @@ const A = {
     const { error } = await sb.from('despesas_mensais').delete().eq('id', m.id); if (error) return erro(error);
     S.mensais = S.mensais.filter(x => x !== m); render.manterScroll = true; render();
   },
-  contrAba: (el) => { S.contrAba = el.dataset.a; render.reset = ['creditos', 'credform', 'm-creditos']; render(); },
+  contrAba: (el) => { S.contrAba = el.dataset.a; render.reset = ['creditos', 'credform', 'm-creditos']; render();
+    if (el.dataset.a === 'subscricoes') carregarSubscricoes().then(() => { if (S.contrAba === 'subscricoes') { render.manterScroll = true; render(); } }).catch(e => console.warn(e)); },
+  irSubscricoes: () => { S.tab = 'creditos'; S.contrAba = 'subscricoes'; render.reset = ['creditos', 'm-creditos']; render(); },
+  subMarcar: (el) => { if (podeEscrever()) marcarSubscricao(el.dataset.k, el.dataset.e || null, el.dataset.f || null); },
+  subRepor: (el) => { if (podeEscrever()) reporSubscricao(el.dataset.k); },
   irSeguros: () => { S.tab = 'creditos'; S.contrAba = 'seguros'; render.reset = ['creditos', 'm-creditos']; render(); },
   novoSeguro: () => {
     if (!podeEscrever()) return;
@@ -3556,7 +3958,12 @@ document.addEventListener('change', (ev) => {
   const cd = ev.target.closest('[data-caderneta]');
   if (cd) { const f = cd.files && cd.files[0]; cd.value = ''; if (f) aplicarCaderneta(f).catch(erro); return; }
   const ct = ev.target.closest('[data-contrato]');
-  if (ct) { const f = ct.files && ct.files[0]; ct.value = ''; if (f && S.imoForm) { if (!ePdf(f) && !/^image\//.test(f.type)) return toast('Só PDF ou fotografias'); sincronizarImovel(); S.imoForm.novoContrato = f; render.manterScroll = true; render(); } return; }
+  if (ct) { const f = ct.files && ct.files[0]; ct.value = ''; if (f && S.imoForm) { if (!ePdf(f) && !/^image\//.test(f.type)) return toast('Só PDF ou fotografias'); sincronizarImovel(); S.imoForm.novoContrato = f;
+    if (ePdf(f)) lerContratoImovel(f, 'arrendamento').catch(erro).finally(() => { render.manterScroll = true; render(); }); else { render.manterScroll = true; render(); } } return; }
+  const cv = ev.target.closest('[data-cpcv]');
+  if (cv) { const f = cv.files && cv.files[0]; cv.value = ''; if (f && S.imoForm) { if (!ePdf(f)) return toast('Escolhe o PDF do CPCV'); sincronizarImovel();
+    S.imoForm.novosDocs = (S.imoForm.novosDocs || []).concat([{ ficheiro: f, tipo: 'cpcv', nome: 'CPCV' }]);
+    lerContratoImovel(f, 'cpcv').catch(erro).finally(() => { render.manterScroll = true; render(); }); } return; }
   const ex = ev.target.closest('[data-extrato]');
   if (ex) { const f = ex.files && ex.files[0]; ex.value = ''; abrirExtrato(f).catch(erro); return; }
   const up = ev.target.closest('[data-up]');
