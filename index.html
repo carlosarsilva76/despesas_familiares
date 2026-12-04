@@ -230,7 +230,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.30';
+const VERSAO = 'v1.31';
 function olhoBtn(v) {
   const p = S.privado, txt = p ? 'Mostrar valores' : 'Esconder valores';
   if (v === 'rail') return `<button data-act="privado" data-v="rail" class="${p ? 'on' : ''}" aria-pressed="${p}" aria-label="${txt}" title="${txt}"><span class="ic">${ico(p ? 'eyeoff' : 'eye', 22)}</span><span>${p ? 'Mostrar' : 'Esconder'}</span></button>`;
@@ -633,8 +633,8 @@ async function abrirAgregado(id) {
   S.perfil = lig.perfil;
   try { localStorage.setItem('dc_agregado', id); } catch (e) {}
   S.credForm = null; S.segForm = null; S.imoForm = null; S.docForm = null;
-  S.imp = null;
-  await Promise.all([carregarBase(), carregarMes(), carregarCreditos(), carregarPendentes(), carregarSeguros(), carregarMensais(), carregarImoveis()]);
+  S.imp = null; S.entrada = null;
+  await Promise.all([carregarBase(), carregarMes(), carregarCreditos(), carregarPendentes(), carregarSeguros(), carregarMensais(), carregarImoveis(), carregarEntrada()]);
   await carregarFotos();
   novoForm();
   S.subsDesp = null; S.subsMarcas = {};
@@ -1169,17 +1169,20 @@ async function prepararMovimentos(lin, col) {
   let manuais = [];
   if (lin.length) {
     const datas = lin.map(l => l.data).sort();
-    const de = new Date(dataDe(datas[0]).getTime() - 4 * 864e5), ate = new Date(dataDe(datas[datas.length - 1]).getTime() + 5 * 864e5);
+    const de = new Date(dataDe(datas[0]).getTime() - 36 * 864e5), ate = new Date(dataDe(datas[datas.length - 1]).getTime() + 5 * 864e5);   // 36 dias: faturas pagas mais tarde (débito direto)
     const iso = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
-    const r = await sb.from('despesas').select('id, data, valor, descricao').eq('agregado_id', S.ag.id).gte('data', iso(de)).lt('data', iso(ate));
+    let r = await sb.from('despesas').select('id, data, valor, descricao, atcud').eq('agregado_id', S.ag.id).gte('data', iso(de)).lt('data', iso(ate));
+    if (r.error) r = await sb.from('despesas').select('id, data, valor, descricao').eq('agregado_id', S.ag.id).gte('data', iso(de)).lt('data', iso(ate));
     if (!r.error) manuais = r.data || [];
   }
   const usadas = new Set();
   lin.forEach(l => {
     const ig = motivoFora(l, col);
     const ap = aprendido[l.chave];
-    const dup = manuais.find(d => !usadas.has(d.id) && Math.abs(Number(d.valor) - l.valor) < 0.005 && Math.abs(dataDe(d.data) - dataDe(l.data)) <= 3 * 864e5);
-    if (dup) { usadas.add(dup.id); l.incluir = false; l.nota = 'Já lançada à mão a ' + dataCurta(dup.data) + (dup.descricao ? ' (' + dup.descricao + ')' : ''); l.dup = true; }
+    /* despesa já lançada (à mão ou pela fatura): mesmo valor até 3 dias; uma fatura pode ser paga até 35 dias depois */
+    const dup = manuais.find(d => { if (usadas.has(d.id) || Math.abs(Number(d.valor) - l.valor) >= 0.005) return false;
+      const dias = (dataDe(l.data) - dataDe(d.data)) / 864e5; return Math.abs(dias) <= 3 || (d.atcud && dias >= 0 && dias <= 35); });
+    if (dup) { usadas.add(dup.id); l.incluir = false; l.nota = (dup.atcud ? 'Já lançada pela fatura de ' : 'Já lançada à mão a ') + dataCurta(dup.data) + (dup.descricao ? ' (' + dup.descricao + ')' : ''); l.dup = true; }
     if (ap && ap.estado === 'ignorado') { l.incluir = false; if (!l.nota) l.nota = 'Ignoraste um movimento igual da última vez'; }
     else if (ap && ap.categoria_id && catById(ap.categoria_id)) { l.cat = ap.categoria_id; l.sub = ap.subcategoria_id && subById(ap.subcategoria_id) ? ap.subcategoria_id : null; l.origem = 'aprendido'; }
     if (!l.cat && !(ap && ap.estado === 'ignorado')) { const p = categoriaPorPalavras(l.original); if (p) { l.cat = p.cat; l.sub = p.sub; l.origem = 'palavra'; } }
@@ -1320,6 +1323,137 @@ function vAlertaPendentes() {
   return `<button class="card atalho imp-alerta" data-act="abrirPendentes" aria-label="Atribuir categorias aos movimentos do banco">
     <span class="badge">${ico('alert', 20)}</span>
     <span class="grow"><b style="display:block">${S.nPendentes} ${S.nPendentes === 1 ? 'movimento do banco por atribuir' : 'movimentos do banco por atribuir'}</b><span class="muted small" style="display:block">Escolhe a categoria para entrarem nas contas</span></span>${ico('dir', 18)}</button>`;
+}
+
+/* =====================================================================
+   FATURAS RECEBIDAS (email e atalho do iPhone) — o automatismo do Mac lê
+   cada fatura e regista-a em documentos_entrada; aqui confirmam-se as que
+   ficaram «por confirmar» (sem QR, loja nova, possível repetida…).
+   ===================================================================== */
+async function carregarEntrada() {
+  const r = await sb.from('documentos_entrada').select('id', { count: 'exact', head: true }).eq('agregado_id', S.ag.id).eq('estado', 'por_confirmar');
+  S.nEntrada = r.error ? 0 : (r.count || 0);
+}
+
+function vAlertaEntrada() {
+  if (!S.nEntrada || !podeEscrever()) return '';
+  return `<button class="card atalho imp-alerta" data-act="abrirEntrada" aria-label="Confirmar faturas recebidas">
+    <span class="badge">${ico('clip', 20)}</span>
+    <span class="grow"><b style="display:block">${S.nEntrada} ${S.nEntrada === 1 ? 'fatura recebida por confirmar' : 'faturas recebidas por confirmar'}</b><span class="muted small" style="display:block">Vieram do email ou do atalho do iPhone</span></span>${ico('dir', 18)}</button>`;
+}
+
+function isoDias(iso, n) { const d = dataDe(iso); d.setDate(d.getDate() + n); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+
+async function abrirEntrada() {
+  S.entrada = { lendo: true }; S.tab = 'nova'; render.reset = ['nova', 'm-nova']; render();
+  const desde = new Date(); desde.setDate(desde.getDate() - 30);
+  const [p, t] = await Promise.all([
+    sb.from('documentos_entrada').select('*').eq('agregado_id', S.ag.id).eq('estado', 'por_confirmar').order('criado_em'),
+    sb.from('documentos_entrada').select('id, estado, emitente, valor, data, path, motivo, origem, tratado_em').eq('agregado_id', S.ag.id).neq('estado', 'por_confirmar').gte('criado_em', desde.toISOString()).order('criado_em', { ascending: false }).limit(60)
+  ]);
+  if (p.error) { S.entrada = null; render(); return toast(/documentos_entrada|relation|schema cache/i.test(p.error.message || '') ? 'Falta correr o ficheiro sql/documentos_entrada.sql no Supabase.' : p.error.message); }
+  const docs = (p.data || []).map(d => ({ ...d, f: { valor: d.valor != null ? Number(d.valor).toFixed(2).replace('.', ',') : '', data: d.data || hoje(), desc: d.emitente || '', cat: '' } }));
+  /* categoria usada antes na mesma loja e despesas que podem ser esta fatura */
+  for (const d of docs) {
+    if (d.nif_emitente) {
+      const h = await sb.from('despesas').select('categoria_id, subcategoria_id, descricao').eq('agregado_id', S.ag.id).eq('nif_vendedor', d.nif_emitente).order('data', { ascending: false }).limit(1);
+      const x = !h.error && h.data && h.data[0];
+      if (x && catById(x.categoria_id) && catById(x.categoria_id).ativa) { d.f.cat = x.categoria_id + '|' + (x.subcategoria_id && subById(x.subcategoria_id) ? x.subcategoria_id : ''); if (x.descricao) d.f.desc = x.descricao; }
+    }
+    d.cands = [];
+    if (d.valor && d.data) {
+      const c = await sb.from('despesas').select('id, data, valor, descricao, categoria_id').eq('agregado_id', S.ag.id).eq('valor', Number(d.valor)).gte('data', isoDias(d.data, -3)).lte('data', isoDias(d.data, 35)).order('data').limit(5);
+      if (!c.error) d.cands = c.data || [];
+    }
+  }
+  S.entrada = { docs, tratados: t.error ? [] : (t.data || []) };
+  render.manterScroll = true; render();
+}
+
+function vEntrada() {
+  const e = S.entrada;
+  const topo = `<div class="row between"><h1>Faturas recebidas</h1><button class="link" data-act="fecharEntrada">Fechar</button></div>`;
+  if (e.lendo) return `<div class="stack">${topo}<div class="card row" style="gap:12px"><span class="spin" aria-hidden="true"></span><span>A carregar…</span></div></div>`;
+  const opCat = (sel) => `<option value="">Escolher categoria…</option>` + catsAtivas().map(c => `<option value="${c.id}|" ${sel === c.id + '|' ? 'selected' : ''}>${esc(c.nome)}</option>` + subsDe(c.id).map(s => `<option value="${c.id}|${s.id}" ${sel === c.id + '|' + s.id ? 'selected' : ''}>${esc(c.nome)} › ${esc(s.nome)}</option>`).join('')).join('');
+  const ORIG = { email: 'Email', atalho: 'iPhone', pasta: 'Pasta' };
+  const cartao = (d, i) => `<div class="card stack" style="gap:10px">
+      <div class="row between" style="gap:8px;align-items:baseline"><b class="ellip">${esc(d.emitente || d.ficheiro_nome || 'Documento')}</b>${d.valor ? `<b style="white-space:nowrap">${eur(d.valor)}</b>` : ''}</div>
+      <div class="muted small">${esc([ORIG[d.origem] || '', d.data ? dataTxt(dataDe(d.data)) : '', d.nif_emitente ? 'NIF ' + d.nif_emitente : '', d.numero || ''].filter(Boolean).join(' · '))}${d.email_assunto ? '<br>' + esc(d.email_assunto) : ''}</div>
+      ${d.motivo ? `<div class="small imp-nota">${ico('alert', 13)} ${esc(d.motivo)}</div>` : ''}
+      <button class="link small" style="align-self:flex-start" data-act="entVer" data-i="${i}">${ico('file', 14)} Ver documento</button>
+      ${d.cands.length ? `<div class="stack" style="gap:6px"><span class="small"><b>Já está nas despesas?</b> Junta a fatura a uma destas:</span>
+        ${d.cands.map(c => `<button class="btn sec" style="min-height:42px;font-size:14px;justify-content:space-between" data-act="entJuntar" data-i="${i}" data-d="${c.id}"><span class="ellip">${esc(c.descricao || (catById(c.categoria_id) || {}).nome || 'Despesa')} · ${esc(dataTxt(dataDe(c.data)))}</span><b>${eur(c.valor)}</b></button>`).join('')}</div>` : ''}
+      <div class="row" style="gap:10px;align-items:flex-end">
+        <div class="field grow"><label for="enV${i}">Valor (€)</label><input class="input" id="enV${i}" inputmode="decimal" autocomplete="off" value="${esc(d.f.valor)}" data-chg="entCampo" data-i="${i}" data-k="valor"></div>
+        <div class="field grow"><label for="enD${i}">Data</label><input class="input" id="enD${i}" type="date" value="${esc(d.f.data)}" data-chg="entCampo" data-i="${i}" data-k="data"></div>
+      </div>
+      <div class="field"><label for="enC${i}">Categoria</label><select class="input" id="enC${i}" data-chg="entCampo" data-i="${i}" data-k="cat">${opCat(d.f.cat)}</select></div>
+      <div class="field"><label for="enT${i}">Descrição</label><input class="input" id="enT${i}" maxlength="120" value="${esc(d.f.desc)}" data-chg="entCampo" data-i="${i}" data-k="desc"></div>
+      <div class="row" style="gap:10px;flex-wrap:wrap">
+        <button class="btn" style="flex:1" data-act="entLancar" data-i="${i}">${ico('check', 18)} ${d.cands.length ? 'Lançar como nova' : 'Lançar despesa'}</button>
+        <button class="btn sec" style="flex:1" data-act="entIgnorar" data-i="${i}">Não é despesa</button>
+      </div>
+    </div>`;
+  const EST = { lancado: 'Lançada', junto: 'Junta a despesa', ignorado: 'Não é despesa' };
+  return `<div class="stack">${topo}
+    <span class="muted small">Faturas que chegaram pelo email ou pelo atalho do iPhone. As que têm o QR da AT e são de lojas conhecidas entram sozinhas; estas precisam de ti.</span>
+    ${e.docs.length ? e.docs.map(cartao).join('') : `<div class="card empty">${ico('check', 28)}<b>Nada por confirmar</b><span class="muted">Quando chegar uma fatura que a app não consiga lançar sozinha, aparece aqui.</span></div>`}
+    ${e.tratados.length ? `<details class="card"><summary><b>Tratadas nos últimos 30 dias</b> <span class="muted small">${e.tratados.length}</span></summary><div class="stack" style="gap:8px;margin-top:10px">
+      ${e.tratados.map(t => `<div class="row between small" style="gap:8px"><span class="ellip">${esc(t.emitente || 'Documento')} · ${esc(t.data ? dataTxt(dataDe(t.data)) : '')}${t.valor ? ' · ' + eur(t.valor) : ''}<span class="muted"> · ${esc(EST[t.estado] || t.estado)}</span></span>
+        <button class="link small" data-act="entVerT" data-p="${esc(t.path)}">Ver</button></div>`).join('')}</div></details>` : ''}
+  </div>`;
+}
+
+async function entMarcar(d, estado, despesaId) {
+  return sb.from('documentos_entrada').update({ estado, despesa_id: despesaId || null, tratado_em: new Date().toISOString(), tratado_por: S.user.id,
+    emitente: String(d.f.desc || d.emitente || '').trim().slice(0, 120) || null }).eq('id', d.id);
+}
+async function entLancar(i) {
+  const d = S.entrada.docs[i]; if (!d || d.aGravar) return;
+  const valor = numPt(String(d.f.valor || '')), [cat, sub] = String(d.f.cat || '').split('|');
+  if (!(valor > 0)) return toast('Indica o valor.');
+  if (!d.f.data) return toast('Indica a data.');
+  if (!cat) return toast('Escolhe a categoria.');
+  d.aGravar = true;
+  const desp = { id: d.despesa_futura, agregado_id: S.ag.id, data: d.f.data, valor: Math.round(valor * 100) / 100, categoria_id: cat, subcategoria_id: sub || null,
+    descricao: String(d.f.desc || '').trim().slice(0, 120) || null, pago_por: S.user.id };
+  if (d.nif_emitente) desp.nif_vendedor = d.nif_emitente;
+  if (d.atcud) desp.atcud = d.atcud;
+  const r = await sb.from('despesas').insert(desp);
+  if (r.error && !/duplicate key/i.test(r.error.message || '')) { d.aGravar = false; return erro(r.error); }
+  const a = await sb.from('anexos').insert({ agregado_id: S.ag.id, despesa_id: d.despesa_futura, path: d.path, nome: d.ficheiro_nome, tipo: d.tipo, tamanho: d.tamanho });
+  if (a.error && !/duplicate key/i.test(a.error.message || '')) console.warn(a.error);
+  const m = await entMarcar(d, 'lancado', d.despesa_futura);
+  if (m.error) { d.aGravar = false; return erro(m.error); }
+  entTirar(i, 'Despesa lançada');
+}
+async function entJuntar(i, despesaId) {
+  const d = S.entrada.docs[i]; if (!d || d.aGravar) return;
+  d.aGravar = true;
+  const a = await sb.from('anexos').insert({ agregado_id: S.ag.id, despesa_id: despesaId, path: d.path, nome: d.ficheiro_nome, tipo: d.tipo, tamanho: d.tamanho });
+  if (a.error && !/duplicate key/i.test(a.error.message || '')) { d.aGravar = false; return erro(a.error); }
+  if (d.nif_emitente || d.atcud) {   // a loja fica conhecida para as próximas faturas
+    const x = await sb.from('despesas').select('nif_vendedor, atcud').eq('id', despesaId).single();
+    const novo = {}; if (!x.error && x.data) { if (!x.data.nif_vendedor && d.nif_emitente) novo.nif_vendedor = d.nif_emitente; if (!x.data.atcud && d.atcud) novo.atcud = d.atcud; }
+    if (Object.keys(novo).length) { const u = await sb.from('despesas').update(novo).eq('id', despesaId); if (u.error) console.warn(u.error); }
+  }
+  const m = await entMarcar(d, 'junto', despesaId);
+  if (m.error) { d.aGravar = false; return erro(m.error); }
+  entTirar(i, 'Fatura junta à despesa');
+}
+async function entIgnorar(i) {
+  const d = S.entrada.docs[i]; if (!d || d.aGravar) return;
+  d.aGravar = true;
+  const m = await entMarcar(d, 'ignorado', null);
+  if (m.error) { d.aGravar = false; return erro(m.error); }
+  entTirar(i, 'Marcado como «não é despesa»');
+}
+async function entTirar(i, msg) {
+  const d = S.entrada.docs.splice(i, 1)[0];
+  if (d) S.entrada.tratados.unshift({ id: d.id, estado: msg === 'Despesa lançada' ? 'lancado' : msg === 'Fatura junta à despesa' ? 'junto' : 'ignorado', emitente: d.f.desc || d.emitente, valor: d.valor, data: d.data, path: d.path });
+  toast(msg);
+  await Promise.all([carregarEntrada(), carregarMes()]);
+  render.manterScroll = true; render();
 }
 
 function vCtaExtrato() {
@@ -3171,6 +3305,7 @@ function vInicio() {
     </div>
     ${vAlertaMensais()}
     ${vAlertaPendentes()}
+    ${vAlertaEntrada()}
     ${vAlertaSeguros()}
     ${vAlertaImoveis()}
     ${vAlertaSubscricoes()}
@@ -3185,6 +3320,7 @@ function vInicio() {
 
 function vNova() {
   if (S.imp) return vImport();
+  if (S.entrada) return vEntrada();
   const f = S.form;
   if (!catsAtivas().length) return `<div class="stack"><h1>Nova despesa</h1><div class="card muted">Ainda não há categorias ativas. ${isAdmin() ? 'Cria-as em Casa › Categorias.' : 'Pede ao admin para as criar.'}</div></div>`;
   const cat = catById(f.cat);
@@ -3783,6 +3919,13 @@ const A = {
   impFiltro: (el) => { S.imp.filtro = el.dataset.f; render.manterScroll = true; render(); },
   importarExtrato: () => importarExtrato(),
   abrirPendentes: () => abrirPendentes(),
+  abrirEntrada: () => abrirEntrada().catch(erro),
+  fecharEntrada: () => { S.entrada = null; S.tab = 'inicio'; render(); },
+  entVer: (el) => { const d = S.entrada && S.entrada.docs[Number(el.dataset.i)]; if (d) abrirFicheiroPrivado(d.path, 'Não consegui abrir o documento'); },
+  entVerT: (el) => abrirFicheiroPrivado(el.dataset.p, 'Não consegui abrir o documento'),
+  entLancar: (el) => { if (podeEscrever()) entLancar(Number(el.dataset.i)).catch(erro); },
+  entJuntar: (el) => { if (podeEscrever()) entJuntar(Number(el.dataset.i), el.dataset.d).catch(erro); },
+  entIgnorar: (el) => { if (podeEscrever()) entIgnorar(Number(el.dataset.i)).catch(erro); },
   authModo: (el) => { S.authModo = el.dataset.m; S.authMsg = ''; renderAuth(); },
   sair: async () => { await terminarSessao(); },
   tab: (el) => {
@@ -3901,6 +4044,7 @@ const CHG = {
     if (im.col.data >= 0 && im.col.desc >= 0 && (im.col.deb >= 0 || im.col.mont >= 0)) await recalcularExtrato(); else im.lin = [];
     render.manterScroll = true; render();
   },
+  entCampo: (el) => { const d = S.entrada && S.entrada.docs[Number(el.dataset.i)]; if (d) d.f[el.dataset.k] = el.value; },
   impInc: (el) => { const l = S.imp.lin[Number(el.dataset.i)]; l.incluir = el.checked; render.manterScroll = true; render(); },
   impCat: (el) => {
     const l = S.imp.lin[Number(el.dataset.i)], [c, s] = el.value.split('|');
