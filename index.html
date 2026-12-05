@@ -122,6 +122,8 @@ img.avatar{object-fit:cover;display:block}
 .criar-inline{display:flex;gap:8px;align-items:center;margin-top:8px}
 .criar-inline .input{flex:1;min-width:0}
 .criar-inline .btn{min-height:44px;padding:0 16px;font-size:15px}
+textarea.input{min-height:64px;padding-top:10px;padding-bottom:10px;resize:vertical;font:inherit;line-height:1.4}
+.ent-novas{display:flex;gap:14px;flex-wrap:wrap;margin-top:6px}
 .partilha{display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:14px;background:var(--accent-soft)}
 .imp-mapa summary{cursor:pointer;list-style:none;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
 .imp-cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px}
@@ -232,7 +234,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.32';
+const VERSAO = 'v1.33';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -1377,7 +1379,7 @@ async function abrirEntrada() {
     sb.from('documentos_entrada').select('id, estado, emitente, valor, data, path, motivo, origem, tratado_em').eq('agregado_id', S.ag.id).neq('estado', 'por_confirmar').gte('criado_em', desde.toISOString()).order('criado_em', { ascending: false }).limit(60)
   ]);
   if (p.error) { S.entrada = null; render(); return toast(/documentos_entrada|relation|schema cache/i.test(p.error.message || '') ? 'Falta correr o ficheiro sql/documentos_entrada.sql no Supabase.' : p.error.message); }
-  const docs = (p.data || []).map(d => ({ ...d, f: { valor: d.valor != null ? Number(d.valor).toFixed(2).replace('.', ',') : '', data: d.data || hoje(), desc: d.emitente || '', cat: '' } }));
+  const docs = (p.data || []).map(d => ({ ...d, f: { valor: d.valor != null ? Number(d.valor).toFixed(2).replace('.', ',') : '', data: d.data || hoje(), desc: d.emitente || '', cat: '', nota: '' }, criar: null }));
   /* categoria usada antes na mesma loja e despesas que podem ser esta fatura */
   for (const d of docs) {
     if (d.nif_emitente) {
@@ -1412,8 +1414,14 @@ function vEntrada() {
         <div class="field grow"><label for="enV${i}">Valor (€)</label><input class="input" id="enV${i}" inputmode="decimal" autocomplete="off" value="${esc(d.f.valor)}" data-chg="entCampo" data-i="${i}" data-k="valor"></div>
         <div class="field grow"><label for="enD${i}">Data</label><input class="input" id="enD${i}" type="date" value="${esc(d.f.data)}" data-chg="entCampo" data-i="${i}" data-k="data"></div>
       </div>
-      <div class="field"><label for="enC${i}">Categoria</label><select class="input" id="enC${i}" data-chg="entCampo" data-i="${i}" data-k="cat">${opCat(d.f.cat)}</select></div>
+      <div class="field"><label for="enC${i}">Categoria</label><select class="input" id="enC${i}" data-chg="entCampo" data-i="${i}" data-k="cat">${opCat(d.f.cat)}</select>
+        ${isAdmin() && !d.criar ? `<div class="ent-novas"><button class="link small" data-act="entNova" data-i="${i}" data-k="cat">${ico('plus', 14)} Nova categoria</button>${d.f.cat ? `<button class="link small" data-act="entNova" data-i="${i}" data-k="sub">${ico('plus', 14)} Nova subcategoria de ${esc((catById(d.f.cat.split('|')[0]) || {}).nome || '')}</button>` : ''}</div>` : ''}
+        ${d.criar ? `<form class="criar-inline" data-entcriar="${d.criar}" data-i="${i}">
+          <input class="input" id="enN${i}" maxlength="40" autocomplete="off" enterkeyhint="done" placeholder="${d.criar === 'cat' ? 'Nome da nova categoria' : 'Nova subcategoria de ' + esc((catById(d.f.cat.split('|')[0]) || {}).nome || '')}" aria-label="${d.criar === 'cat' ? 'Nome da nova categoria' : 'Nome da nova subcategoria'}">
+          <button class="btn" type="submit">Criar</button>
+          <button class="link" type="button" data-act="entNovaFechar" data-i="${i}">Cancelar</button></form>` : ''}</div>
       <div class="field"><label for="enT${i}">Descrição</label><input class="input" id="enT${i}" maxlength="120" value="${esc(d.f.desc)}" data-chg="entCampo" data-i="${i}" data-k="desc"></div>
+      <div class="field"><label for="enO${i}">Nota <span style="font-weight:400">(opcional)</span></label><textarea class="input" id="enO${i}" maxlength="300" rows="2" placeholder="ex.: dividir com a Teya, pedir reembolso" data-chg="entCampo" data-i="${i}" data-k="nota">${esc(d.f.nota)}</textarea></div>
       <div class="row" style="gap:10px;flex-wrap:wrap">
         <button class="btn" style="flex:1" data-act="entLancar" data-i="${i}">${ico('check', 18)} ${d.cands.length ? 'Lançar como nova' : 'Lançar despesa'}</button>
         <button class="btn sec" style="flex:1" data-act="entIgnorar" data-i="${i}">Não é despesa</button>
@@ -1429,6 +1437,35 @@ function vEntrada() {
   </div>`;
 }
 
+function semColunaNotas(e) { return /notas/i.test((e && e.message) || '') && /column|schema cache|does not exist/i.test((e && e.message) || ''); }
+function avisoNotas() { setTimeout(() => toast('A nota não ficou guardada: falta correr o sql/despesas_notas.sql no Supabase.'), 1600); }
+/* criar categoria/subcategoria a partir do cartão da fatura (só Admin, como em Casa › Categorias) */
+async function entCriar(i, k, nome) {
+  const d = S.entrada && S.entrada.docs[i]; if (!d) return;
+  nome = String(nome || '').trim().replace(/\s+/g, ' ');
+  if (!nome) return toast('Escreve um nome');
+  const catId = String(d.f.cat || '').split('|')[0];
+  if (k === 'sub' && !catId) return toast('Escolhe primeiro a categoria');
+  const lista = k === 'cat' ? S.cats : S.subs.filter(x => x.categoria_id === catId);
+  const igual = lista.find(x => norm(x.nome) === norm(nome));
+  let id;
+  if (igual) {
+    if (igual.ativa === false) return toast('Já existe, mas está arquivada. Repõe-na em Casa › Categorias.');
+    id = igual.id; toast('Já existia: ficou escolhida');
+  } else {
+    const ordem = lista.reduce((a, x) => Math.max(a, x.ordem || 0), 0) + 1;
+    const res = k === 'cat'
+      ? await sb.from('categorias').insert({ agregado_id: S.ag.id, nome, cor: PALETA[S.cats.length % PALETA.length], ordem }).select('id').single()
+      : await sb.from('subcategorias').insert({ agregado_id: S.ag.id, categoria_id: catId, nome, ordem }).select('id').single();
+    if (res.error) return erro(res.error);
+    id = res.data.id;
+    await carregarBase();
+    toast((k === 'cat' ? 'Categoria' : 'Subcategoria') + ' criada');
+  }
+  d.f.cat = k === 'cat' ? id + '|' : catId + '|' + id;
+  d.criar = null;
+  render.manterScroll = true; render();
+}
 async function entMarcar(d, estado, despesaId) {
   return sb.from('documentos_entrada').update({ estado, despesa_id: despesaId || null, tratado_em: new Date().toISOString(), tratado_por: S.user.id,
     emitente: String(d.f.desc || d.emitente || '').trim().slice(0, 120) || null }).eq('id', d.id);
@@ -1444,7 +1481,10 @@ async function entLancar(i) {
     descricao: String(d.f.desc || '').trim().slice(0, 120) || null, pago_por: S.user.id };
   if (d.nif_emitente) desp.nif_vendedor = d.nif_emitente;
   if (d.atcud) desp.atcud = d.atcud;
-  const r = await sb.from('despesas').insert(desp);
+  const nota = String(d.f.nota || '').trim().slice(0, 300);
+  if (nota) desp.notas = nota;
+  let r = await sb.from('despesas').insert(desp);
+  if (r.error && nota && semColunaNotas(r.error)) { delete desp.notas; r = await sb.from('despesas').insert(desp); avisoNotas(); }
   if (r.error && !/duplicate key/i.test(r.error.message || '')) { d.aGravar = false; return erro(r.error); }
   const a = await sb.from('anexos').insert({ agregado_id: S.ag.id, despesa_id: d.despesa_futura, path: d.path, nome: d.ficheiro_nome, tipo: d.tipo, tamanho: d.tamanho });
   if (a.error && !/duplicate key/i.test(a.error.message || '')) console.warn(a.error);
@@ -1461,6 +1501,12 @@ async function entJuntar(i, despesaId) {
     const x = await sb.from('despesas').select('nif_vendedor, atcud').eq('id', despesaId).single();
     const novo = {}; if (!x.error && x.data) { if (!x.data.nif_vendedor && d.nif_emitente) novo.nif_vendedor = d.nif_emitente; if (!x.data.atcud && d.atcud) novo.atcud = d.atcud; }
     if (Object.keys(novo).length) { const u = await sb.from('despesas').update(novo).eq('id', despesaId); if (u.error) console.warn(u.error); }
+  }
+  const nota = String(d.f.nota || '').trim();
+  if (nota) {   // a nota junta-se à que a despesa já tiver
+    const x = await sb.from('despesas').select('notas').eq('id', despesaId).single();
+    if (x.error) { if (semColunaNotas(x.error)) avisoNotas(); else console.warn(x.error); }
+    else { const u = await sb.from('despesas').update({ notas: [x.data.notas, nota].filter(Boolean).join('\n').slice(0, 300) }).eq('id', despesaId); if (u.error) console.warn(u.error); }
   }
   const m = await entMarcar(d, 'junto', despesaId);
   if (m.error) { d.aGravar = false; return erro(m.error); }
@@ -3110,11 +3156,11 @@ function novoForm() {
   libertarPend();
   const c = catsAtivas()[0];
   S.editId = null;
-  S.form = { valor: '', cat: c ? c.id : null, sub: null, pago: S.user.id, data: hoje(), desc: '', metodo: ultimoMetodo(), fid: String(Math.random()), pend: [], repetir: false };
+  S.form = { valor: '', cat: c ? c.id : null, sub: null, pago: S.user.id, data: hoje(), desc: '', nota: '', metodo: ultimoMetodo(), fid: String(Math.random()), pend: [], repetir: false };
 }
 function formDe(d) {
   S.editId = d.id;
-  S.form = { valor: String(d.valor).replace('.', ','), cat: d.categoria_id, sub: d.subcategoria_id, pago: d.pago_por, data: d.data, desc: d.descricao || '', metodo: d.metodo || '', fid: String(Math.random()), pend: [] };
+  S.form = { valor: String(d.valor).replace('.', ','), cat: d.categoria_id, sub: d.subcategoria_id, pago: d.pago_por, data: d.data, desc: d.descricao || '', nota: d.notas || '', temNotas: 'notas' in d, metodo: d.metodo || '', fid: String(Math.random()), pend: [] };
 }
 function valorNum() { return Math.round((parseFloat((S.form.valor || '0').replace(',', '.')) || 0) * 100) / 100; }
 
@@ -3140,6 +3186,8 @@ async function guardar() {
   if (!(v > 0)) return toast('Indica o valor');
   if (!f.cat) return toast('Escolhe uma categoria');
   const payload = { data: f.data || hoje(), valor: v, categoria_id: f.cat, subcategoria_id: f.sub || null, descricao: f.desc.trim() || null, pago_por: f.pago || null, metodo: f.metodo || null };
+  const nota = String(f.nota || '').trim().slice(0, 300);
+  if (nota || f.temNotas) payload.notas = nota || null;   // só envia a coluna se já existir ou se houver nota
   if (f.metodo) { try { localStorage.setItem('dc_metodo', f.metodo); } catch (e) {} }
   const btn = document.getElementById('btnGuardar'); if (btn) btn.disabled = true;
   if (f.qr) { payload.nif_vendedor = f.qr.nif; payload.atcud = f.qr.atcud; }
@@ -3156,6 +3204,7 @@ async function guardar() {
     delete payload.nif_vendedor; delete payload.atcud; S.qrSemColunas = true;
     res = await gravar();
   }
+  if (res.error && 'notas' in payload && semColunaNotas(res.error)) { delete payload.notas; res = await gravar(); avisoNotas(); }
   if (res.error) { if (btn) btn.disabled = false; return erro(res.error); }
   let falhas = 0;
   if (f.pend.length && id) { if (btn) btn.textContent = 'A enviar fatura…'; falhas = await enviarAnexos(id, f.pend.map(p => p.file)); }
@@ -3223,6 +3272,8 @@ function lerCamposForm() {
   const d = document.getElementById('fData'), t = document.getElementById('fDesc');
   if (d && d.dataset.fid === S.form.fid) S.form.data = d.value;
   if (t && t.dataset.fid === S.form.fid) S.form.desc = t.value;
+  const o = document.getElementById('fNota');
+  if (o && o.dataset.fid === S.form.fid) S.form.nota = o.value;
   const v = document.getElementById('fValor');
   if (v && v.dataset.fid === S.form.fid) S.form.valor = limparValor(v.value);
 }
@@ -3313,7 +3364,7 @@ function vInicio() {
         <span class="badge" style="background:${corFundo(c.cor)};color:${c.cor}">${ico(iconeDe(s ? s.nome : c.nome), 21)}</span>
         <span class="grow"><span class="ellip" style="display:block;font-weight:600">${esc(titulo)}</span>
           <span class="muted small ellip" style="display:block">${esc(caminho)} · ${esc(nomeMembro(d.pago_por))}</span></span>
-        <span style="display:flex;flex-direction:column;align-items:flex-end;gap:3px"><b>${eur(d.valor)}</b><span class="row" style="gap:4px">${(S.anexos[d.id] || []).length ? `<span class="tag" style="background:var(--accent-soft);color:var(--accent)" title="Tem fatura">${ico('clip', 12)}</span>` : ''}${d.metodo ? `<span class="tag" style="background:var(--accent-soft);color:var(--accent)">${ico(ICON_METODO[d.metodo], 12)}${esc(d.metodo)}</span>` : ''}</span></span></${tag}>`;
+        <span style="display:flex;flex-direction:column;align-items:flex-end;gap:3px"><b>${eur(d.valor)}</b><span class="row" style="gap:4px">${d.notas ? `<span class="tag" style="background:var(--accent-soft);color:var(--accent)" title="${esc(d.notas)}">${ico('pencil', 12)}</span>` : ''}${(S.anexos[d.id] || []).length ? `<span class="tag" style="background:var(--accent-soft);color:var(--accent)" title="Tem fatura">${ico('clip', 12)}</span>` : ''}${d.metodo ? `<span class="tag" style="background:var(--accent-soft);color:var(--accent)">${ico(ICON_METODO[d.metodo], 12)}${esc(d.metodo)}</span>` : ''}</span></span></${tag}>`;
     });
     lista = html + '</div>';
   }
@@ -3387,6 +3438,7 @@ function vNova() {
       <div class="field" style="flex:0 0 150px"><label for="fData">Data</label><input class="input" id="fData" data-fid="${esc(f.fid)}" type="date" value="${esc(f.data)}" max="2100-12-31"></div>
       <div class="field grow"><label for="fDesc">Descrição <span style="font-weight:400">(opcional)</span></label><input class="input" id="fDesc" data-fid="${esc(f.fid)}" maxlength="120" value="${esc(f.desc)}" placeholder="ex.: cloro, corte de relva"></div>
     </div>
+    <div class="field"><label for="fNota">Nota <span style="font-weight:400">(opcional)</span></label><textarea class="input" id="fNota" data-fid="${esc(f.fid)}" maxlength="300" rows="2" placeholder="ex.: dividir com a Teya, pedir reembolso">${esc(f.nota || '')}</textarea></div>
 
     <div class="field"><label>Fatura <span style="font-weight:400">(opcional · fotografia ou PDF)</span></label>
       <div class="anexos">
@@ -3946,6 +3998,8 @@ const A = {
   abrirPendentes: () => abrirPendentes(),
   abrirEntrada: () => abrirEntrada().catch(erro),
   fecharEntrada: () => { S.entrada = null; S.tab = 'inicio'; render(); },
+  entNova: (el) => { const d = S.entrada && S.entrada.docs[Number(el.dataset.i)]; if (!d) return; d.criar = el.dataset.k; render.manterScroll = true; render(); const n = document.getElementById('enN' + el.dataset.i); if (n) n.focus(); },
+  entNovaFechar: (el) => { const d = S.entrada && S.entrada.docs[Number(el.dataset.i)]; if (!d) return; d.criar = null; render.manterScroll = true; render(); },
   entVer: (el) => { const d = S.entrada && S.entrada.docs[Number(el.dataset.i)]; if (d) abrirFicheiroPrivado(d.path, 'Não consegui abrir o documento'); },
   entVerT: (el) => abrirFicheiroPrivado(el.dataset.p, 'Não consegui abrir o documento'),
   entLancar: (el) => { if (podeEscrever()) entLancar(Number(el.dataset.i)).catch(erro); },
@@ -4070,7 +4124,7 @@ const CHG = {
     if (im.col.data >= 0 && im.col.desc >= 0 && (im.col.deb >= 0 || im.col.mont >= 0)) await recalcularExtrato(); else im.lin = [];
     render.manterScroll = true; render();
   },
-  entCampo: (el) => { const d = S.entrada && S.entrada.docs[Number(el.dataset.i)]; if (d) d.f[el.dataset.k] = el.value; },
+  entCampo: (el) => { const d = S.entrada && S.entrada.docs[Number(el.dataset.i)]; if (!d) return; d.f[el.dataset.k] = el.value; if (el.dataset.k === 'cat') { render.manterScroll = true; render(); } },
   impInc: (el) => { const l = S.imp.lin[Number(el.dataset.i)]; l.incluir = el.checked; render.manterScroll = true; render(); },
   impCat: (el) => {
     const l = S.imp.lin[Number(el.dataset.i)], [c, s] = el.value.split('|');
@@ -4140,6 +4194,12 @@ document.addEventListener('change', (ev) => {
   if (up) { const f = up.files && up.files[0]; up.value = ''; Promise.resolve(enviarFoto(up.dataset.up, f)).catch(erro); return; }
   const el = ev.target.closest('[data-chg]'); if (!el) return;
   const f = CHG[el.dataset.chg]; if (f) Promise.resolve(f(el)).catch(erro);
+});
+document.addEventListener('submit', (ev) => {
+  const fe = ev.target.closest('[data-entcriar]'); if (!fe) return;
+  ev.preventDefault();
+  const btn = fe.querySelector('button[type=submit]'); if (btn) btn.disabled = true;
+  entCriar(Number(fe.dataset.i), fe.dataset.entcriar, fe.querySelector('input').value).catch(erro).finally(() => { if (btn && btn.isConnected) btn.disabled = false; });
 });
 document.addEventListener('submit', (ev) => {
   const fc = ev.target.closest('[data-criar]'); if (!fc) return;
