@@ -202,6 +202,8 @@ kbd{font-family:inherit;font-size:11px;background:var(--card);border:1px solid v
 .rail .esp.emp{background:#1F4A47;color:#D2B06B}
 .rail .esps{display:flex;flex-direction:column;gap:12px;margin-bottom:18px}
 .olho-topo{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 12px;border-radius:18px;border:1px solid var(--line2);background:var(--card);color:var(--accent);font-size:13px;font-weight:600}
+.atual-topo{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;margin-right:8px;border-radius:18px;border:1px solid var(--line2);background:var(--card);color:var(--accent);flex:0 0 auto}
+.a-atualizar svg{animation:gira .8s linear infinite}
 .olho-topo[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
 .empty{text-align:center;padding:22px 16px 26px;display:flex;flex-direction:column;align-items:center;gap:10px}
 .metricas{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
@@ -230,7 +232,12 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.31';
+const VERSAO = 'v1.32';
+function atualizarBtn(v) {
+  const on = S.aAtualizar ? ' a-atualizar' : '';
+  if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
+  return `<button class="atual-topo${on}" data-act="atualizar" aria-label="Atualizar dados" title="Atualizar dados">${ico('atualizar', 18)}</button>`;
+}
 function olhoBtn(v) {
   const p = S.privado, txt = p ? 'Mostrar valores' : 'Esconder valores';
   if (v === 'rail') return `<button data-act="privado" data-v="rail" class="${p ? 'on' : ''}" aria-pressed="${p}" aria-label="${txt}" title="${txt}"><span class="ic">${ico(p ? 'eyeoff' : 'eye', 22)}</span><span>${p ? 'Mostrar' : 'Esconder'}</span></button>`;
@@ -327,6 +334,7 @@ function erro(e) { console.error(e); toast((e && e.message) ? e.message : 'Ocorr
 const P = {
   home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  atualizar: '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>',
   chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><circle cx="17" cy="9" r="2.5"/><path d="M17 14.5c2.3 0 4 1.5 4.5 4"/>',
   esq: '<path d="M15 5l-7 7 7 7"/>', dir: '<path d="M9 5l7 7-7 7"/>',
@@ -640,6 +648,23 @@ async function abrirAgregado(id) {
   S.subsDesp = null; S.subsMarcas = {};
   render();
   carregarSubscricoes().then(() => { if (S.ag && S.ag.id === id) { render.manterScroll = true; render(); } }).catch(e => console.warn(e));
+}
+
+/* botão ↻: volta a ler tudo do espaço aberto, sem sair nem perder o que está a ser escrito */
+async function atualizarDados() {
+  if (S.aAtualizar || !S.ag) return;
+  const id = S.ag.id;
+  S.aAtualizar = true; render.manterScroll = true; render();
+  try {
+    verificarVersao();
+    await Promise.all([carregarBase(), carregarMes(), carregarCreditos(), carregarPendentes(), carregarSeguros(), carregarMensais(), carregarImoveis(), carregarEntrada()]);
+    await carregarFotos();
+    if (S.ag && S.ag.id === id) { S.subsDesp = null; await carregarSubscricoes().catch(e => console.warn(e)); }
+    toast('Dados atualizados');
+  } finally {
+    S.aAtualizar = false;
+    if (S.ag && S.ag.id === id) { render.manterScroll = true; render(); }
+  }
 }
 
 async function carregarBase() {
@@ -3225,7 +3250,7 @@ function render() {
       <button data-act="tab" data-t="inicio" class="${emCasa || emCred ? '' : 'on'}"><span class="ic">${ico('chart', 22)}</span><span>Painel</span></button>
       <button data-act="tab" data-t="creditos" class="${emCred ? 'on' : ''}"><span class="ic">${ico('bank', 22)}</span><span>Contratos</span></button>
       <button data-act="tab" data-t="casa" class="${emCasa ? 'on' : ''}"><span class="ic">${ico('users', 22)}</span><span>${eEmpresa() ? 'Empresa' : 'Casa'}</span></button>
-      <div class="fim">${olhoBtn('rail')}${avatar(S.user.id, eu.nome, 40)}
+      <div class="fim">${atualizarBtn('rail')}${olhoBtn('rail')}${avatar(S.user.id, eu.nome, 40)}
         <button data-act="sair" aria-label="Terminar sessão" style="min-height:44px"><span class="ic">${ico('logout', 20)}</span></button></div>
     </nav>`;
     let corpo;
@@ -3252,7 +3277,7 @@ function render() {
       .filter(t => t[0] !== 'nova' || podeEscrever());
     const corpo = { inicio: vInicio, nova: vNova, relatorio: vRelatorio, creditos: () => (S.contrAba === 'seguros' ? vSeguros(false) : S.contrAba === 'imoveis' ? vImoveis(false) : S.contrAba === 'subscricoes' ? vSubscricoes(false) : vCreditos(false)), casa: vCasa }[S.tab]();
     appEl.innerHTML = `
-      <main class="content" id="content" data-scroll="m-${S.tab}"><div class="barra-olho">${seletorEspacos(false)}${olhoBtn('topo')}</div>${corpo}</main>
+      <main class="content" id="content" data-scroll="m-${S.tab}"><div class="barra-olho">${seletorEspacos(false)}${atualizarBtn('topo')}${olhoBtn('topo')}</div>${corpo}</main>
       <nav class="tabs">${tabs.map(t => `<button data-act="tab" data-t="${t[0]}" class="${S.tab === t[0] ? 'on' : ''} ${t[0] === 'nova' && S.tab !== 'nova' ? 'plus' : ''}" aria-label="${t[1]}"><span class="ic">${ICON[t[0]]}</span><span>${t[1]}</span></button>`).join('')}</nav>`;
   }
   if (manter) appEl.querySelectorAll('[data-scroll]').forEach(e => { const k = e.dataset.scroll; if (k in scrolls && !reset.includes(k)) e.scrollTop = scrolls[k]; });
@@ -3981,6 +4006,7 @@ const A = {
   exportar: exportarCSV,
   removerFoto: (el) => removerFoto(el.dataset.tipo),
   privado: () => { S.privado = !S.privado; render.manterScroll = true; render(); },
+  atualizar: atualizarDados,
   casaView: (el) => { S.casaView = el.dataset.v; render(); },
   novoEspaco: () => { S.novoEsp = { nome: S.ligacoes.some(l => tipoEspaco(l) === 'empresa') ? '' : 'Teya Prime Properties', tipo: 'empresa' }; render.manterScroll = true; render(); },
   cancelarEspaco: () => { S.novoEsp = null; render.manterScroll = true; render(); },
