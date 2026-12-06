@@ -247,7 +247,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.36';
+const VERSAO = 'v1.37';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -3153,28 +3153,47 @@ function cruzarFaturacao() {
   docs.filter(d => d.tipo === 'RC').forEach(rc => String(rc.faturas || '').split(',').forEach(x => { const [i, v] = x.split(':'); if (i) pagoFT[i] = (pagoFT[i] || 0) + (Number(v) || 0); }));
   /* recibos e faturas-recibo representam dinheiro recebido; faturas só quando não têm recibo */
   const cand = docs.filter(d => /^(FR|FS|VD|RC)$/.test(d.tipo) || (d.tipo === 'FT' && !(pagoFT[d.toc_id] > 0.004)));
+  /* uma FR e o recibo dela são o mesmo dinheiro: usar um gasta os dois */
+  const irmaos = {};
+  docs.filter(d => d.tipo === 'RC').forEach(rc => String(rc.faturas || '').split(',').forEach(x => { const i = x.split(':')[0]; if (i) { (irmaos[i] = irmaos[i] || []).push(rc.toc_id); (irmaos[rc.toc_id] = irmaos[rc.toc_id] || []).push(i); } }));
+  const usar = (id) => { usados.add(id); (irmaos[id] || []).forEach(j => usados.add(j)); };
   const usados = new Set(), inicio = F.docs.length ? F.docs.map(d => d.data).sort()[0] : null;
   const faturados = [], porFaturar = [], ignorados = [], antes = [], entreContas = [], foraUsadas = new Set();
-  F.recs.filter(r => r.estado === 'ligado').forEach(r => { const d = porId[r.documento]; if (d) { usados.add(d.toc_id); faturados.push({ r, d, manual: true }); } else porFaturar.push({ r, perdido: true }); });
+  F.recs.filter(r => r.estado === 'ligado').forEach(r => { const d = porId[r.documento]; if (d) { usar(d.toc_id); faturados.push({ r, d, manual: true }); } else porFaturar.push({ r, perdido: true }); });
   F.recs.filter(r => r.estado === 'ignorado').forEach(r => ignorados.push({ r }));
   F.recs.filter(r => r.estado === 'auto').slice().sort((a, b) => (a.data < b.data ? -1 : 1)).forEach(r => {
-    if (!inicio || r.data < inicio) { antes.push({ r }); return; }
+    if (!inicio || dataDe(r.data).getTime() < dataDe(inicio).getTime() - 45 * 864e5) { antes.push({ r }); return; }   // a 1.ª fatura pode ser de um pagamento até 45 dias antes
     const t = dataDe(r.data).getTime(), nd = norm(r.descricao);
     let melhor = null, pont = -1e9;
     cand.forEach(d => {
       if (usados.has(d.toc_id) || Math.abs(Number(d.total) - Number(r.valor)) >= 0.01) return;
       const dias = (t - dataDe(d.data).getTime()) / 864e5;
-      if (dias > 75 || dias < -20) return;    // a fatura pode ser emitida antes (renda do mês) ou pouco depois
+      if (dias > 75 || dias < -45) return;    // a fatura pode ser emitida antes (renda do mês) ou até ~6 semanas depois do pagamento
       const nome = norm(d.cliente || '').split(/[^a-z0-9]+/).filter(w => w.length > 3);
       const p = (nome.some(w => nd.includes(w)) ? 100 : 0) + (d.tipo === 'RC' || d.tipo === 'FR' ? 5 : 0) - Math.abs(dias);
       if (p > pont) { pont = p; melhor = d; }
     });
-    if (melhor) { usados.add(melhor.toc_id); faturados.push({ r, d: melhor }); return; }
+    if (melhor) { usar(melhor.toc_id); faturados.push({ r, d: melhor }); return; }
     /* saiu o mesmo valor de outra conta (e ficou de fora na importação) até 3 dias antes ou depois: é transferência entre contas */
     const k = (F.fora || []).findIndex((x, j) => !foraUsadas.has(j) && Math.abs(Number(x.valor) - Number(r.valor)) < 0.005 && Math.abs(t - dataDe(x.data).getTime()) <= 3 * 864e5);
     if (k >= 0) { foraUsadas.add(k); entreContas.push({ r }); return; }
     porFaturar.push({ r });
   });
+  /* uma fatura paga em várias transferências: 2 ou 3 entradas que somam o total */
+  const nomeDe = (d) => norm(d.cliente || '').split(/[^a-z0-9]+/).filter(w => w.length > 3);
+  cand.filter(d => !usados.has(d.toc_id)).sort((a, b) => (a.data < b.data ? -1 : 1)).forEach(d => {
+    const td = dataDe(d.data).getTime(), nome = nomeDe(d), alvo = Math.round(Number(d.total) * 100);
+    const pool = porFaturar.filter(x => !x.perdido && !x.grupo).filter(x => { const dias = (dataDe(x.r.data).getTime() - td) / 864e5; return dias <= 75 && dias >= -60; })
+      .map(x => ({ x, c: Math.round(Number(x.r.valor) * 100), nomeOk: nome.some(w => norm(x.r.descricao).includes(w)) }));
+    if (pool.length < 2 || pool.length > 40) return;
+    let melhor = null;
+    const testa = (g) => { if (g.reduce((a, y) => a + y.c, 0) !== alvo) return; const p = g.filter(y => y.nomeOk).length * 10 - g.length; if (!melhor || p > melhor.p) melhor = { g, p }; };
+    for (let i = 0; i < pool.length; i++) for (let j = i + 1; j < pool.length; j++) { testa([pool[i], pool[j]]); for (let k = j + 1; k < pool.length; k++) testa([pool[i], pool[j], pool[k]]); }
+    if (!melhor) return;
+    usar(d.toc_id);
+    melhor.g.forEach(y => { y.x.grupo = true; faturados.push({ r: y.x.r, d, parte: melhor.g.length }); });
+  });
+  for (let i = porFaturar.length - 1; i >= 0; i--) if (porFaturar[i].grupo) porFaturar.splice(i, 1);
   const porReceber = docs.filter(d => d.tipo === 'FT' && !usados.has(d.toc_id))
     .map(d => ({ d, falta: Math.round((Number(d.total) - (pagoFT[d.toc_id] || 0)) * 100) / 100 })).filter(x => x.falta > 0.009);
   const livres = cand.filter(d => !usados.has(d.toc_id));
@@ -3200,7 +3219,7 @@ function cartaoRecebimento(x, modo, livres) {
         ${opc ? `<select class="input" style="flex:1;min-width:180px" data-chg="recLigar" data-id="${r.id}" aria-label="Ligar ${esc(r.descricao)} a um documento"><option value="">Já tem fatura? Escolhe-a…</option>${opc}</select>` : ''}
         <button class="link small" data-act="recIgnorar" data-id="${r.id}">Não precisa de fatura (ex.: entre contas)</button></div>` : '');
   } else if (modo === 'faturado') {
-    corpo = `<div class="small">${ico('check', 13)} ${esc(docTxt(x.d))} <span class="muted">· ${esc(dataCurta(x.d.data))}${x.manual ? ' · ligado à mão' : ''}</span></div>${pode && x.manual ? `<button class="link small" data-act="recRepor" data-id="${r.id}">Desligar</button>` : ''}`;
+    corpo = `<div class="small">${ico('check', 13)} ${esc(docTxt(x.d))} <span class="muted">· ${esc(dataCurta(x.d.data))}${x.manual ? ' · ligado à mão' : ''}${x.parte ? ' · paga em ' + x.parte + ' transferências' : ''}</span></div>${pode && x.manual ? `<button class="link small" data-act="recRepor" data-id="${r.id}">Desligar</button>` : ''}`;
   } else if (modo === 'ignorado') {
     corpo = x.auto ? `<div class="small muted">${ico('transfer', 13)} Entre contas: saiu o mesmo valor de outra conta da empresa</div>` : pode ? `<button class="link small" data-act="recRepor" data-id="${r.id}">Repor</button>` : '';
   }
@@ -3234,7 +3253,7 @@ function vFaturacao(desk) {
       <div class="muted small">${esc(x.d.numero)} · ${esc(dataCurta(x.d.data))}${Math.abs(x.falta - x.d.total) > 0.009 ? ' · total ' + esc(eurFmt.format(Number(x.d.total))) : ''}</div></div>`).join('')) : ''}
     ${c.faturados.length ? `<details class="card"><summary><b>Já faturado</b> <span class="muted small">${c.faturados.length}</span></summary><div class="stack" style="margin-top:10px">${c.faturados.slice(0, 150).map(x => cartaoRecebimento(x, 'faturado')).join('')}</div></details>` : ''}
     ${c.ignorados.length ? `<details class="card"><summary><b>Não precisam de fatura (entre contas e outros)</b> <span class="muted small">${c.ignorados.length}</span></summary><div class="stack" style="margin-top:10px">${c.ignorados.map(x => cartaoRecebimento(x, 'ignorado')).join('')}</div></details>` : ''}
-    ${c.antes.length && c.inicio ? `<div class="muted small">${c.antes.length} ${c.antes.length === 1 ? 'entrada anterior' : 'entradas anteriores'} a ${esc(dataCurta(c.inicio))} não ${c.antes.length === 1 ? 'entra' : 'entram'} nas contas: o TOConline só foi lido a partir dessa data.</div>` : ''}
+    ${c.antes.length && c.inicio ? `<div class="muted small">${c.antes.length} ${c.antes.length === 1 ? 'entrada muito anterior' : 'entradas muito anteriores'} à 1.ª fatura (${esc(dataCurta(c.inicio))}) não ${c.antes.length === 1 ? 'entra' : 'entram'} nas contas: o TOConline só foi lido a partir dessa data.</div>` : ''}
   </div>`;
 }
 
