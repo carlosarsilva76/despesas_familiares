@@ -234,7 +234,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.33';
+const VERSAO = 'v1.34';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -265,7 +265,7 @@ const S = {
   mes: inicioMes(new Date()), tab: 'inicio', casaView: 'main', aberta: null,
   form: null, editId: null, fotos: {}, anexos: {}, anexoUrls: {}, privado: autoPriv(), aCarregar: false, authMsg: '', authModo: 'entrar',
   creditos: [], credErro: null, credForm: null,
-  seguros: [], segErro: null, segForm: null, imoveis: [], imoErro: null, imoForm: null, subsDesp: null, subsMarcas: {}, subsSemTabela: false, contrAba: 'creditos', mensais: [], mensErro: null
+  seguros: [], segErro: null, segForm: null, imoveis: [], imoErro: null, imoForm: null, subsDesp: null, subsMarcas: {}, subsSemTabela: false, contrAba: 'creditos', mensais: [], mensErro: null, fat: null
 };
 const TIPOS_CREDITO = { casa: ['Habitação', 'home'], carro: ['Automóvel', 'car'], pessoal: ['Pessoal', 'wallet'], outro: ['Outro', 'bank'] };
 /* modalidade do contrato: muda os campos do formulário e as contas */
@@ -647,8 +647,10 @@ async function abrirAgregado(id) {
   await Promise.all([carregarBase(), carregarMes(), carregarCreditos(), carregarPendentes(), carregarSeguros(), carregarMensais(), carregarImoveis(), carregarEntrada()]);
   await carregarFotos();
   novoForm();
-  S.subsDesp = null; S.subsMarcas = {};
+  S.subsDesp = null; S.subsMarcas = {}; S.fat = null;
+  if (S.contrAba === 'faturacao' && S.ag.tipo !== 'empresa') S.contrAba = 'creditos';
   render();
+  if (S.contrAba === 'faturacao') carregarFaturacao().then(() => { if (S.ag && S.ag.id === id) { render.manterScroll = true; render(); } });
   carregarSubscricoes().then(() => { if (S.ag && S.ag.id === id) { render.manterScroll = true; render(); } }).catch(e => console.warn(e));
 }
 
@@ -662,6 +664,7 @@ async function atualizarDados() {
     await Promise.all([carregarBase(), carregarMes(), carregarCreditos(), carregarPendentes(), carregarSeguros(), carregarMensais(), carregarImoveis(), carregarEntrada()]);
     await carregarFotos();
     if (S.ag && S.ag.id === id) { S.subsDesp = null; await carregarSubscricoes().catch(e => console.warn(e)); }
+    if (S.ag && S.ag.id === id && S.fat) await carregarFaturacao();
     toast('Dados atualizados');
   } finally {
     S.aAtualizar = false;
@@ -1141,7 +1144,7 @@ async function emBlocos(lista, fn) {
 
 /* transforma as linhas do ficheiro em movimentos (só saídas) */
 function movimentosDe(rows, col) {
-  const lin = [], vistos = {};
+  const lin = [], vistos = {}, ent = [], vistosE = {};
   let entradas = 0, negativos = 0, positivos = 0, semEfeito = 0;
   const brutos = [];
   const cel = (r, k) => k >= 0 && k != null ? String(r[k] == null ? '' : r[k]).trim() : '';
@@ -1168,13 +1171,20 @@ function movimentosDe(rows, col) {
   /* extratos de cartão às vezes mostram as compras como valores positivos */
   const semSinal = col.deb < 0 && col.dc < 0 && negativos === 0 && positivos > 0;
   brutos.forEach(b => {
-    if (!semSinal && b.v >= 0) { entradas++; return; }
+    if (!semSinal && b.v >= 0) {
+      entradas++;
+      /* entradas: guardam-se para a Faturação (espaço da empresa) */
+      const v = Math.round(b.v * 100) / 100;
+      if (v >= 0.01 && (!b.moeda || /^(EUR|€)$/.test(b.moeda))) { const be = b.data + '|' + Math.round(v * 100) + '|' + norm(b.desc).replace(/\s+/g, ' '); vistosE[be] = (vistosE[be] || 0) + 1;
+        ent.push({ hash: ('E|' + be).slice(0, 290) + '#' + vistosE[be], data: b.data, valor: v, original: b.desc.slice(0, 200) }); }
+      return;
+    }
     const valor = Math.round(Math.abs(b.v) * 100) / 100;
     const base = b.data + '|' + Math.round(valor * 100) + '|' + norm(b.desc).replace(/\s+/g, ' ');
     vistos[base] = (vistos[base] || 0) + 1;
     lin.push({ hash: base + '#' + vistos[base], data: b.data, valor, original: b.desc.slice(0, 200), desc: limparDesc(b.desc), chave: chaveMov(b.desc), metodo: col.rev && !metodoMov(b.desc) && /card/.test(b.tipo) ? 'CMB' : metodoMov(b.desc), cat: null, sub: null, incluir: true, origem: null, nota: '', moeda: b.moeda, tipo: b.tipo });
   });
-  return { lin, entradas, semSinal, semEfeito };
+  return { lin, entradas, semSinal, semEfeito, ent };
 }
 
 /* atribui categorias e marca repetidos; usa a base de dados se existir a tabela movimentos */
@@ -1241,7 +1251,17 @@ async function recalcularExtrato() {
   if (!im.col) { im.lin = []; return; }
   const m = movimentosDe(im.rows, im.col);
   const p = await prepararMovimentos(m.lin, im.col);
-  Object.assign(im, { lin: p.lin, entradas: m.entradas, semSinal: m.semSinal, semEfeito: m.semEfeito, semTabela: p.semTabela, jaImportados: p.jaImportados, pendentes: false });
+  const e = eEmpresa() ? await prepararEntradas(m.ent) : { ent: [], ja: 0, semTabela: false };
+  Object.assign(im, { lin: p.lin, entradas: m.entradas, semSinal: m.semSinal, semEfeito: m.semEfeito, semTabela: p.semTabela, jaImportados: p.jaImportados, pendentes: false, ent: e.ent, entJa: e.ja, entSemTabela: e.semTabela });
+}
+
+/* entradas do extrato (empresa): tira as que já foram guardadas */
+async function prepararEntradas(ent) {
+  if (!ent.length) return { ent: [], ja: 0, semTabela: false };
+  const r = await emBlocos(ent.map(l => l.hash), (b) => sb.from('recebimentos').select('hash').eq('agregado_id', S.ag.id).in('hash', b));
+  if (r.error) return { ent: [], ja: 0, semTabela: true };
+  const h = new Set(r.data.map(x => x.hash)), novas = ent.filter(l => !h.has(l.hash));
+  return { ent: novas, ja: ent.length - novas.length, semTabela: false };
 }
 
 async function carregarPendentes() {
@@ -1279,9 +1299,10 @@ function vImport() {
       </div></details>`;
   const lin = im.lin || [], k = contasImp(im);
   const resumo = im.pendentes ? `<span class="muted">${lin.length} ${lin.length === 1 ? 'movimento do banco ficou' : 'movimentos do banco ficaram'} sem categoria. Escolhe-a e importa.</span>`
-    : `<span class="muted small">${im.col && im.col.rev ? 'Extrato do Revolut · ' : ''}${esc(im.nome)} · ${lin.length} ${lin.length === 1 ? 'saída nova' : 'saídas novas'}${lin.length ? ' de ' + esc(dataCurta(lin.map(l => l.data).sort()[0])) + ' a ' + esc(dataCurta(lin.map(l => l.data).sort().pop())) : ''}${im.jaImportados ? ` · ${im.jaImportados} já importadas antes` : ''}${im.entradas ? ` · ${im.entradas} ${im.entradas === 1 ? 'entrada não conta' : 'entradas não contam'}` : ''}${im.semEfeito ? ` · ${im.semEfeito} ${im.semEfeito === 1 ? 'anulado ou pendente não conta' : 'anulados ou pendentes não contam'}` : ''}</span>`;
+    : `<span class="muted small">${im.col && im.col.rev ? 'Extrato do Revolut · ' : ''}${esc(im.nome)} · ${lin.length} ${lin.length === 1 ? 'saída nova' : 'saídas novas'}${lin.length ? ' de ' + esc(dataCurta(lin.map(l => l.data).sort()[0])) + ' a ' + esc(dataCurta(lin.map(l => l.data).sort().pop())) : ''}${im.jaImportados ? ` · ${im.jaImportados} já importadas antes` : ''}${im.entradas ? (eEmpresa() && !im.entSemTabela ? ` · ${(im.ent || []).length} ${(im.ent || []).length === 1 ? 'entrada nova' : 'entradas novas'} para a Faturação${im.entJa ? ` (${im.entJa} já guardadas)` : ''}` : ` · ${im.entradas} ${im.entradas === 1 ? 'entrada não conta' : 'entradas não contam'}`) : ''}${im.semEfeito ? ` · ${im.semEfeito} ${im.semEfeito === 1 ? 'anulado ou pendente não conta' : 'anulados ou pendentes não contam'}` : ''}</span>`;
   const avisos = [];
   if ((im.lin || []).some(l => /^(Pagamento do cartão|Carregamento do Revolut:)/.test(l.nota || ''))) avisos.push('Os pagamentos do cartão de crédito e os carregamentos do Revolut ficam de fora, para não contarem duas vezes. Importa também o extrato do cartão e o do Revolut; se não o fizeres, volta a marcá-los.');
+  if (eEmpresa() && im.entSemTabela && im.entradas) avisos.push(isAdmin() ? 'Para guardar as entradas do banco e ver o que falta faturar, corre uma vez o sql/faturacao.sql no Supabase.' : 'Falta o administrador correr o sql/faturacao.sql para se guardarem as entradas do banco.');
   if (im.semSinal) avisos.push('Este ficheiro não distingue entradas de saídas: tratei todos os valores como despesas. Desmarca as que forem entradas.');
   if (im.semTabela) avisos.push(isAdmin() ? 'Para a app aprender as categorias, evitar importar duas vezes e guardar os "por atribuir", corre uma vez o sql/movimentos.sql no Supabase. Até lá, os movimentos sem categoria não se guardam.' : 'Falta o administrador preparar a base de dados para importar extratos (sql/movimentos.sql). Os movimentos sem categoria não se guardam.');
   const filtros = [['todas', 'Todas', lin.length], ['falta', 'Por atribuir', k.falta.length], ['vai', 'Com categoria', k.vai.length], ['fora', 'Fora', k.fora.length]];
@@ -1297,7 +1318,8 @@ function vImport() {
       </div></div>`).join('');
   const pagoSel = S.membros.length > 1 ? `<label class="field" style="flex:1"><span>Pago por</span><select class="input" data-chg="impPago">${S.membros.map(m => `<option value="${m.user_id}" ${m.user_id === im.pago ? 'selected' : ''}>${esc(m.nome)}</option>`).join('')}</select></label>` : '';
   const podeFalta = !im.semTabela && k.falta.length;
-  const btnTxt = k.vai.length ? `Importar ${k.vai.length} ${k.vai.length === 1 ? 'despesa' : 'despesas'}` : (podeFalta ? 'Guardar para atribuir depois' : 'Nada para importar');
+  const nEnt = (im.ent || []).length;
+  const btnTxt = k.vai.length ? `Importar ${k.vai.length} ${k.vai.length === 1 ? 'despesa' : 'despesas'}` : (podeFalta ? 'Guardar para atribuir depois' : nEnt ? `Guardar ${nEnt} ${nEnt === 1 ? 'entrada' : 'entradas'}` : 'Nada para importar');
   return `<div class="stack">${topo}${resumo}
     ${avisos.map(a => `<div class="card small" style="display:flex;gap:8px;align-items:flex-start">${ico('alert', 16)}<span>${esc(a)}</span></div>`).join('')}
     ${mapa}
@@ -1306,8 +1328,8 @@ function vImport() {
       <div class="card" style="padding:2px 14px">${linhas || '<div class="muted" style="padding:14px 0">Nada nesta lista.</div>'}</div>
       <div class="imp-rodape">
         <div class="muted small">${k.vai.length ? `${eur(k.total)} em ${k.vai.length} ${k.vai.length === 1 ? 'despesa' : 'despesas'}` : ''}${k.falta.length ? `${k.vai.length ? ' · ' : ''}${k.falta.length} por atribuir${im.semTabela ? ' (não se guardam)' : ' ficam guardados com alerta'}` : ''}${k.fora.length ? ` · ${k.fora.length} de fora` : ''}</div>
-        <button class="btn" data-act="importarExtrato" ${k.vai.length || podeFalta || (im.pendentes && k.fora.length) ? '' : 'disabled'}>${ico('check', 18)} ${im.pendentes && !k.vai.length && k.fora.length ? 'Guardar' : btnTxt}</button>
-      </div>` : im.col ? `<div class="card empty">${ico('check', 28)}<b>Não há saídas novas</b><span class="muted">${im.jaImportados ? 'Os movimentos deste ficheiro já tinham sido importados.' : 'Não encontrei saídas neste ficheiro.'}</span></div>` : ''}
+        <button class="btn" data-act="importarExtrato" ${k.vai.length || podeFalta || nEnt || (im.pendentes && k.fora.length) ? '' : 'disabled'}>${ico('check', 18)} ${im.pendentes && !k.vai.length && k.fora.length ? 'Guardar' : btnTxt}</button>
+      </div>` : nEnt ? `<div class="card empty">${ico('receipt', 28)}<b>Não há saídas novas</b><span class="muted">${nEnt} ${nEnt === 1 ? 'entrada nova vai' : 'entradas novas vão'} para a Faturação, para veres o que já tem fatura.</span><button class="btn" data-act="importarExtrato">${ico('check', 18)} ${btnTxt}</button></div>` : im.col ? `<div class="card empty">${ico('check', 28)}<b>Não há saídas novas</b><span class="muted">${im.jaImportados ? 'Os movimentos deste ficheiro já tinham sido importados.' : 'Não encontrei saídas neste ficheiro.'}</span></div>` : ''}
   </div>`;
 }
 
@@ -1331,13 +1353,20 @@ async function importarExtrato() {
         for (let i = 0; i < mov.length; i += 200) { const r = await sb.from('movimentos').insert(mov.slice(i, i + 200)); if (r.error) throw r.error; }
       }
     }
+    if ((im.ent || []).length && !im.entSemTabela) {
+      const rec = im.ent.map(l => ({ agregado_id: S.ag.id, hash: l.hash, data: l.data, valor: l.valor, descricao: l.original }));
+      for (let i = 0; i < rec.length; i += 200) { const r = await sb.from('recebimentos').insert(rec.slice(i, i + 200)); if (r.error) throw r.error; }
+      S.fat = null;
+    }
   } catch (e) { im.aGravar = false; render(); return erro(e); }
   /* prémios de seguros vistos no extrato */
   const pagos = {}; k.vai.forEach(l => { if (l.seguroId && (!pagos[l.seguroId] || l.data > pagos[l.seguroId])) pagos[l.seguroId] = l.data; });
   for (const id of Object.keys(pagos)) { const s = S.seguros.find(x => x.id === id); if (s && (!s.ultimo_pagamento || pagos[id] > s.ultimo_pagamento)) { const r = await sb.from('seguros').update({ ultimo_pagamento: pagos[id] }).eq('id', id); if (!r.error) s.ultimo_pagamento = pagos[id]; } }
   const falta = im.semTabela ? 0 : k.falta.length;
-  toast((k.vai.length ? k.vai.length + (k.vai.length === 1 ? ' despesa importada' : ' despesas importadas') : 'Guardado') + (falta ? ' · ' + falta + ' por atribuir' : ''));
+  const nEnt = im.entSemTabela ? 0 : (im.ent || []).length;
+  toast((k.vai.length ? k.vai.length + (k.vai.length === 1 ? ' despesa importada' : ' despesas importadas') : 'Guardado') + (falta ? ' · ' + falta + ' por atribuir' : '') + (nEnt ? ' · ' + nEnt + (nEnt === 1 ? ' entrada' : ' entradas') + ' na Faturação' : ''));
   S.imp = null;
+  if (nEnt && !k.vai.length && !falta) { S.tab = 'creditos'; S.contrAba = 'faturacao'; render.reset = ['creditos', 'm-creditos']; render(); carregarFaturacao().then(() => { render.manterScroll = true; render(); }); return; }
   /* mostra o mês com mais despesas importadas */
   if (k.vai.length) { const cont = {}; k.vai.forEach(l => { const m = l.data.slice(0, 7); cont[m] = (cont[m] || 0) + 1; });
     const [y, m] = Object.keys(cont).sort((a, b) => cont[b] - cont[a] || (a < b ? 1 : -1))[0].split('-').map(Number); S.mes = new Date(y, m - 1, 1); }
@@ -1734,11 +1763,13 @@ function resumoSeguros() {
 
 function abasContratos() {
   const a = S.contrAba || 'creditos', nAl = todosAlertasSeguros().filter(x => x.nivel >= 2).length, nIm = todosAlertasImoveis().filter(x => x.nivel >= 2).length, nSu = alertasSubscricoes().filter(x => x.nivel >= 2).length;
+  const nFat = eEmpresa() && S.fat && !S.fat.erro ? cruzarFaturacao().porFaturar.length : 0;
   return `<div class="seg abas-contr" role="tablist">
     <button data-act="contrAba" data-a="creditos" class="${a === 'creditos' ? 'on' : ''}" role="tab" aria-selected="${a === 'creditos'}">${ico('bank', 17)}Créditos</button>
     <button data-act="contrAba" data-a="seguros" class="${a === 'seguros' ? 'on' : ''}" role="tab" aria-selected="${a === 'seguros'}">${ico('shield', 17)}Seguros${nAl ? `<span class="bolinha">${nAl}</span>` : ''}</button>
     <button data-act="contrAba" data-a="imoveis" class="${a === 'imoveis' ? 'on' : ''}" role="tab" aria-selected="${a === 'imoveis'}">${ico('key', 17)}Imóveis${nIm ? `<span class="bolinha">${nIm}</span>` : ''}</button>
-    <button data-act="contrAba" data-a="subscricoes" class="${a === 'subscricoes' ? 'on' : ''}" role="tab" aria-selected="${a === 'subscricoes'}">${ico('repeat', 17)}Subscrições${nSu ? `<span class="bolinha">${nSu}</span>` : ''}</button></div>`;
+    <button data-act="contrAba" data-a="subscricoes" class="${a === 'subscricoes' ? 'on' : ''}" role="tab" aria-selected="${a === 'subscricoes'}">${ico('repeat', 17)}Subscrições${nSu ? `<span class="bolinha">${nSu}</span>` : ''}</button>${eEmpresa() ? `
+    <button data-act="contrAba" data-a="faturacao" class="${a === 'faturacao' ? 'on' : ''}" role="tab" aria-selected="${a === 'faturacao'}">${ico('receipt', 17)}Faturação${nFat ? `<span class="bolinha">${nFat}</span>` : ''}</button>` : ''}</div>`;
 }
 
 function vSeguros(desk) {
@@ -2992,6 +3023,132 @@ function vSubscricaoLado() {
     </div>`;
 }
 
+/* ---------------------------------------------------------------- Faturação (empresa: TOConline × entradas do banco) */
+async function carregarFaturacao() {
+  if (!eEmpresa()) return;
+  const id = S.ag.id, h = new Date(), d0 = new Date(h.getFullYear(), h.getMonth() - 18, 1);
+  const desde = d0.getFullYear() + '-' + pad(d0.getMonth() + 1) + '-01';
+  const [d, r] = await Promise.all([
+    sb.from('faturacao').select('toc_id, tipo, numero, data, cliente, nif, total, faturas, anulado, atualizado_em').eq('agregado_id', id).gte('data', desde).order('data', { ascending: false }).limit(5000),
+    sb.from('recebimentos').select('id, data, valor, descricao, estado, documento, nota').eq('agregado_id', id).gte('data', desde).order('data', { ascending: false }).limit(5000)]);
+  if (!S.ag || S.ag.id !== id) return;
+  const e = d.error || r.error;
+  if (e) { console.warn(e); S.fat = { erro: /does not exist|could not find|42P01|PGRST20/i.test((e.message || '') + ' ' + (e.code || '')) ? 'tabela' : 'outro', docs: [], recs: [], v: 0 }; return; }
+  S.fat = { docs: d.data || [], recs: r.data || [], v: 1 };
+}
+
+/* liga cada entrada do banco a um documento do TOConline (mesmo valor, data próxima, nome do cliente no descritivo) */
+function cruzarFaturacao() {
+  const F = S.fat;
+  if (F._cruz && F._cruz.v === F.v) return F._cruz.r;
+  const docs = F.docs.filter(d => !d.anulado), porId = {};
+  docs.forEach(d => { porId[d.toc_id] = d; });
+  const pagoFT = {};
+  docs.filter(d => d.tipo === 'RC').forEach(rc => String(rc.faturas || '').split(',').forEach(x => { const [i, v] = x.split(':'); if (i) pagoFT[i] = (pagoFT[i] || 0) + (Number(v) || 0); }));
+  /* recibos e faturas-recibo representam dinheiro recebido; faturas só quando não têm recibo */
+  const cand = docs.filter(d => /^(FR|FS|VD|RC)$/.test(d.tipo) || (d.tipo === 'FT' && !(pagoFT[d.toc_id] > 0.004)));
+  const usados = new Set(), inicio = F.docs.length ? F.docs.map(d => d.data).sort()[0] : null;
+  const faturados = [], porFaturar = [], ignorados = [], antes = [];
+  F.recs.filter(r => r.estado === 'ligado').forEach(r => { const d = porId[r.documento]; if (d) { usados.add(d.toc_id); faturados.push({ r, d, manual: true }); } else porFaturar.push({ r, perdido: true }); });
+  F.recs.filter(r => r.estado === 'ignorado').forEach(r => ignorados.push({ r }));
+  F.recs.filter(r => r.estado === 'auto').slice().sort((a, b) => (a.data < b.data ? -1 : 1)).forEach(r => {
+    if (!inicio || r.data < inicio) { antes.push({ r }); return; }
+    const t = dataDe(r.data).getTime(), nd = norm(r.descricao);
+    let melhor = null, pont = -1e9;
+    cand.forEach(d => {
+      if (usados.has(d.toc_id) || Math.abs(Number(d.total) - Number(r.valor)) >= 0.01) return;
+      const dias = (t - dataDe(d.data).getTime()) / 864e5;
+      if (dias > 75 || dias < -20) return;    // a fatura pode ser emitida antes (renda do mês) ou pouco depois
+      const nome = norm(d.cliente || '').split(/[^a-z0-9]+/).filter(w => w.length > 3);
+      const p = (nome.some(w => nd.includes(w)) ? 100 : 0) + (d.tipo === 'RC' || d.tipo === 'FR' ? 5 : 0) - Math.abs(dias);
+      if (p > pont) { pont = p; melhor = d; }
+    });
+    if (melhor) { usados.add(melhor.toc_id); faturados.push({ r, d: melhor }); } else porFaturar.push({ r });
+  });
+  const porReceber = docs.filter(d => d.tipo === 'FT' && !usados.has(d.toc_id))
+    .map(d => ({ d, falta: Math.round((Number(d.total) - (pagoFT[d.toc_id] || 0)) * 100) / 100 })).filter(x => x.falta > 0.009);
+  const livres = cand.filter(d => !usados.has(d.toc_id));
+  const ord = (a, b) => (a.r.data < b.r.data ? 1 : -1);
+  const ultima = F.docs.reduce((m, d) => (d.atualizado_em > m ? d.atualizado_em : m), '');
+  const r = { faturados: faturados.sort(ord), porFaturar: porFaturar.sort(ord), ignorados: ignorados.sort(ord), antes, inicio, livres,
+    porReceber: porReceber.sort((a, b) => (a.d.data < b.d.data ? 1 : -1)), ultima,
+    totFaltar: porFaturar.reduce((a, x) => a + Number(x.r.valor), 0), totReceber: porReceber.reduce((a, x) => a + x.falta, 0) };
+  F._cruz = { v: F.v, r };
+  return r;
+}
+
+function docTxt(d) { return d.numero + (d.cliente ? ' · ' + d.cliente : ''); }
+
+function cartaoRecebimento(x, modo, livres) {
+  const r = x.r, pode = podeEscrever();
+  let corpo = '';
+  if (modo === 'faltar') {
+    const opc = livres.slice().sort((a, b) => Math.abs(a.total - r.valor) - Math.abs(b.total - r.valor) || (a.data < b.data ? 1 : -1)).slice(0, 40)
+      .map(d => `<option value="${esc(d.toc_id)}">${esc(d.numero)} · ${esc(dataCurta(d.data))} · ${esc(eurFmt.format(Number(d.total) || 0))}${d.cliente ? ' · ' + esc(String(d.cliente).slice(0, 30)) : ''}</option>`).join('');
+    corpo = (x.perdido ? `<div class="small aviso-txt">${ico('alert', 13)} O documento escolhido já não aparece no TOConline (anulado?)</div>` : '') + (pode ? `
+      <div class="row" style="gap:14px;flex-wrap:wrap;align-items:center">
+        ${opc ? `<select class="input" style="flex:1;min-width:180px" data-chg="recLigar" data-id="${r.id}" aria-label="Ligar ${esc(r.descricao)} a um documento"><option value="">Já tem fatura? Escolhe-a…</option>${opc}</select>` : ''}
+        <button class="link small" data-act="recIgnorar" data-id="${r.id}">Não precisa de fatura</button></div>` : '');
+  } else if (modo === 'faturado') {
+    corpo = `<div class="small">${ico('check', 13)} ${esc(docTxt(x.d))} <span class="muted">· ${esc(dataCurta(x.d.data))}${x.manual ? ' · ligado à mão' : ''}</span></div>${pode && x.manual ? `<button class="link small" data-act="recRepor" data-id="${r.id}">Desligar</button>` : ''}`;
+  } else if (modo === 'ignorado') {
+    corpo = pode ? `<button class="link small" data-act="recRepor" data-id="${r.id}">Repor</button>` : '';
+  }
+  return `<div class="card stack" style="gap:6px">
+    <div class="row between" style="gap:8px;align-items:baseline"><b class="ellip">${esc(limparDesc(r.descricao))}</b><b style="white-space:nowrap">${eur(r.valor)}</b></div>
+    <div class="muted small ellip">${esc(dataCurta(r.data))} · ${esc(r.descricao)}</div>${corpo}</div>`;
+}
+
+function vFaturacao(desk) {
+  const topo = `<div class="row between"><div><div class="muted">${esc(S.ag.nome)}</div><h1>Contratos</h1></div></div>${abasContratos()}`;
+  if (!S.fat) return `<div class="stack">${topo}<div class="card row" style="gap:12px"><span class="spin" aria-hidden="true"></span><span>A juntar a faturação e o banco…</span></div></div>`;
+  if (S.fat.erro === 'tabela') return `<div class="stack">${topo}<div class="card stack" style="gap:8px">${ico('receipt', 26)}<b>Falta preparar a base de dados</b>
+    <span class="muted">${isAdmin() ? 'Corre uma vez o sql/faturacao.sql no Supabase (SQL Editor). Depois carrega em Atualizar.' : 'Falta o administrador correr o sql/faturacao.sql no Supabase.'}</span></div></div>`;
+  if (S.fat.erro) return `<div class="stack">${topo}<div class="card err">Não consegui ler a faturação. Carrega em Atualizar para tentar de novo.</div></div>`;
+  const c = cruzarFaturacao(), F = S.fat;
+  const passos = [];
+  if (!F.docs.length) passos.push(`<div class="card stack" style="gap:8px">${ico('receipt', 24)}<b>Ainda não chegaram faturas do TOConline</b>
+    <span class="muted">O Mac vai buscá-las de 3 em 3 horas, depois de guardares os Dados API do TOConline da Teya (automatismo › guardar_toconline.sh) e de voltares a correr o instalar.sh.</span></div>`);
+  if (!F.recs.length) passos.push(`<div class="card stack" style="gap:8px">${ico('bank', 24)}<b>Importa os extratos do banco da Teya</b>
+    <span class="muted">As entradas (rendas, transferências recebidas) ficam guardadas aqui para ver quais já têm fatura.</span>
+    ${podeEscrever() ? `<button class="btn" data-act="tab" data-t="nova">${ico('bank', 18)} Importar extrato</button>` : ''}</div>`);
+  const secao = (titulo, nota, lista) => `<div class="dayhead">${titulo}</div>${nota ? `<div class="muted small">${nota}</div>` : ''}${lista}`;
+  return `<div class="stack">${topo}${passos.join('')}
+    ${F.docs.length || F.recs.length ? `<div class="hero"><span class="sub">Falta faturar</span><span class="big">${eur(c.totFaltar)}</span>
+      <div class="metricas">${metrica('Entradas sem fatura', String(c.porFaturar.length))}${metrica('Faturas por receber', c.porReceber.length ? eur(c.totReceber) : '—')}
+        ${metrica('Já faturado', String(c.faturados.length))}${metrica('TOConline lido', c.ultima ? esc(dataCurta(c.ultima.slice(0, 10))) + ' ' + esc(c.ultima.slice(11, 16)) : '—')}</div></div>` : ''}
+    ${c.porFaturar.length ? secao('Falta faturar', 'Entradas no banco sem fatura nem recibo com o mesmo valor. Se a fatura existe com outro valor, escolhe-a na lista.', c.porFaturar.map(x => cartaoRecebimento(x, 'faltar', c.livres)).join(''))
+      : F.recs.length && F.docs.length ? `<div class="card row" style="gap:10px">${ico('check', 20)}<span>Todas as entradas do banco têm fatura.</span></div>` : ''}
+    ${c.porReceber.length ? secao('Faturas por receber', 'Faturas emitidas que ainda não apareceram no banco (nem têm recibo). Importa o extrato mais recente para confirmar.', c.porReceber.map(x => `<div class="card stack" style="gap:4px">
+      <div class="row between" style="gap:8px;align-items:baseline"><b class="ellip">${esc(x.d.cliente || x.d.numero)}</b><b style="white-space:nowrap">${eur(x.falta)}</b></div>
+      <div class="muted small">${esc(x.d.numero)} · ${esc(dataCurta(x.d.data))}${Math.abs(x.falta - x.d.total) > 0.009 ? ' · total ' + esc(eurFmt.format(Number(x.d.total))) : ''}</div></div>`).join('')) : ''}
+    ${c.faturados.length ? `<details class="card"><summary><b>Já faturado</b> <span class="muted small">${c.faturados.length}</span></summary><div class="stack" style="margin-top:10px">${c.faturados.slice(0, 150).map(x => cartaoRecebimento(x, 'faturado')).join('')}</div></details>` : ''}
+    ${c.ignorados.length ? `<details class="card"><summary><b>Não precisam de fatura</b> <span class="muted small">${c.ignorados.length}</span></summary><div class="stack" style="margin-top:10px">${c.ignorados.map(x => cartaoRecebimento(x, 'ignorado')).join('')}</div></details>` : ''}
+    ${c.antes.length && c.inicio ? `<div class="muted small">${c.antes.length} ${c.antes.length === 1 ? 'entrada anterior' : 'entradas anteriores'} a ${esc(dataCurta(c.inicio))} não ${c.antes.length === 1 ? 'entra' : 'entram'} nas contas: o TOConline só foi lido a partir dessa data.</div>` : ''}
+  </div>`;
+}
+
+function vFaturacaoLado() {
+  return `<div class="col-titulo">${ico('receipt', 16)}Faturação</div>
+    <div class="card stack" style="gap:10px">
+      <b>Como funciona</b>
+      <span class="muted">O Mac lê de 3 em 3 horas as faturas, faturas-recibo e recibos emitidos no TOConline da Teya. Só lê: não cria nem altera nada no TOConline.</span>
+      <span class="muted">Quando importas um extrato do banco neste espaço, as entradas ficam guardadas aqui. Cada entrada é ligada ao recibo ou à fatura com o mesmo valor e data próxima; se o nome do cliente aparecer no descritivo, essa ganha.</span>
+      <span class="muted"><b>Falta faturar</b>: dinheiro que entrou e não tem documento. <b>Por receber</b>: faturas emitidas que ainda não apareceram no banco.</span>
+      <span class="muted">Transferências entre contas, empréstimos ou reembolsos não levam fatura: marca-os «Não precisa de fatura».</span>
+    </div>`;
+}
+
+async function alterarRecebimento(id, valores) {
+  if (!podeEscrever()) return;
+  const r = await sb.from('recebimentos').update(valores).eq('id', id).eq('agregado_id', S.ag.id);
+  if (r.error) return erro(r.error);
+  const x = S.fat && S.fat.recs.find(y => y.id === id);
+  if (x) { Object.assign(x, valores); S.fat.v++; }
+  toast(valores.estado === 'ignorado' ? 'Fica em «Não precisam de fatura»' : valores.estado === 'ligado' ? 'Ligado à fatura' : 'Reposto');
+  render.manterScroll = true; render();
+}
+
 async function marcarSubscricao(chave, estado, freq) {
   const ant = (S.subsMarcas || {})[chave] || {};
   const reg = { agregado_id: S.ag.id, chave, estado: estado || (freq ? ant.estado || null : null), frequencia: freq || ant.frequencia || null, criado_em: new Date().toISOString() };
@@ -3291,6 +3448,7 @@ function render() {
   const reset = render.reset || [];
   render.manterScroll = false; render.reset = [];
   if (S.tab === 'nova' && !podeEscrever()) S.tab = 'inicio';
+  if (S.contrAba === 'faturacao' && !eEmpresa()) S.contrAba = 'creditos';
   appEl.className = (desk ? 'app desk-app' : 'app') + (S.privado ? ' priv' : '');
 
   if (desk) {
@@ -3307,8 +3465,8 @@ function render() {
     let corpo;
     if (emCred) {
       corpo = `<div class="cols c2">
-        <section class="col" data-scroll="creditos">${S.contrAba === 'seguros' ? vSeguros(true) : S.contrAba === 'imoveis' ? vImoveis(true) : S.contrAba === 'subscricoes' ? vSubscricoes(true) : vCreditos(true)}</section>
-        <section class="col meio" data-scroll="credform">${S.contrAba === 'seguros' ? vSeguroLado() : S.contrAba === 'imoveis' ? vImovelLado() : S.contrAba === 'subscricoes' ? vSubscricaoLado() : vCreditoLado()}</section>
+        <section class="col" data-scroll="creditos">${S.contrAba === 'seguros' ? vSeguros(true) : S.contrAba === 'faturacao' ? vFaturacao(true) : S.contrAba === 'imoveis' ? vImoveis(true) : S.contrAba === 'subscricoes' ? vSubscricoes(true) : vCreditos(true)}</section>
+        <section class="col meio" data-scroll="credform">${S.contrAba === 'seguros' ? vSeguroLado() : S.contrAba === 'faturacao' ? vFaturacaoLado() : S.contrAba === 'imoveis' ? vImovelLado() : S.contrAba === 'subscricoes' ? vSubscricaoLado() : vCreditoLado()}</section>
       </div>`;
     } else if (!emCasa) {
       corpo = `<div class="cols c3">
@@ -3326,7 +3484,7 @@ function render() {
   } else {
     const tabs = [['inicio', 'Início'], ['nova', S.editId ? 'Editar' : 'Nova'], ['relatorio', 'Relatório'], ['creditos', 'Contratos'], ['casa', eEmpresa() ? 'Empresa' : 'Casa']]
       .filter(t => t[0] !== 'nova' || podeEscrever());
-    const corpo = { inicio: vInicio, nova: vNova, relatorio: vRelatorio, creditos: () => (S.contrAba === 'seguros' ? vSeguros(false) : S.contrAba === 'imoveis' ? vImoveis(false) : S.contrAba === 'subscricoes' ? vSubscricoes(false) : vCreditos(false)), casa: vCasa }[S.tab]();
+    const corpo = { inicio: vInicio, nova: vNova, relatorio: vRelatorio, creditos: () => (S.contrAba === 'seguros' ? vSeguros(false) : S.contrAba === 'faturacao' ? vFaturacao(false) : S.contrAba === 'imoveis' ? vImoveis(false) : S.contrAba === 'subscricoes' ? vSubscricoes(false) : vCreditos(false)), casa: vCasa }[S.tab]();
     appEl.innerHTML = `
       <main class="content" id="content" data-scroll="m-${S.tab}"><div class="barra-olho">${seletorEspacos(false)}${atualizarBtn('topo')}${olhoBtn('topo')}</div>${corpo}</main>
       <nav class="tabs">${tabs.map(t => `<button data-act="tab" data-t="${t[0]}" class="${S.tab === t[0] ? 'on' : ''} ${t[0] === 'nova' && S.tab !== 'nova' ? 'plus' : ''}" aria-label="${t[1]}"><span class="ic">${ICON[t[0]]}</span><span>${t[1]}</span></button>`).join('')}</nav>`;
@@ -3905,8 +4063,11 @@ const A = {
     S.mensais = S.mensais.filter(x => x !== m); render.manterScroll = true; render();
   },
   contrAba: (el) => { S.contrAba = el.dataset.a; render.reset = ['creditos', 'credform', 'm-creditos']; render();
+    if (el.dataset.a === 'faturacao' && !S.fat) carregarFaturacao().then(() => { if (S.contrAba === 'faturacao') { render.manterScroll = true; render(); } });
     if (el.dataset.a === 'subscricoes') carregarSubscricoes().then(() => { if (S.contrAba === 'subscricoes') { render.manterScroll = true; render(); } }).catch(e => console.warn(e)); },
   irSubscricoes: () => { S.tab = 'creditos'; S.contrAba = 'subscricoes'; render.reset = ['creditos', 'm-creditos']; render(); },
+  recIgnorar: (el) => alterarRecebimento(el.dataset.id, { estado: 'ignorado', documento: null }),
+  recRepor: (el) => alterarRecebimento(el.dataset.id, { estado: 'auto', documento: null }),
   subMarcar: (el) => { if (podeEscrever()) marcarSubscricao(el.dataset.k, el.dataset.e || null, el.dataset.f || null); },
   subRepor: (el) => { if (podeEscrever()) reporSubscricao(el.dataset.k); },
   irSeguros: () => { S.tab = 'creditos'; S.contrAba = 'seguros'; render.reset = ['creditos', 'm-creditos']; render(); },
@@ -4117,6 +4278,7 @@ const A = {
 };
 
 const CHG = {
+  recLigar: (el) => { if (el.value) alterarRecebimento(el.dataset.id, { estado: 'ligado', documento: el.value }); },
   repetir: (el) => { if (S.form) S.form.repetir = el.checked; },
   impCol: async (el) => {
     const im = S.imp; im.col = im.col || { linha: -1, data: -1, desc: -1, deb: -1, cred: -1, mont: -1, dc: -1 };
