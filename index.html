@@ -164,7 +164,8 @@ button.imp-cat.vazio{color:var(--muted)}
 .mens-toggle{display:flex;align-items:center;gap:12px;cursor:pointer}.mens-toggle input{width:24px;height:24px;accent-color:var(--accent);flex:0 0 auto}
 .imp-alerta .badge{background:var(--warn);color:#fff}
 .abas-contr button{min-height:42px;font-size:14px;position:relative}
-.abas-contr button{min-width:0;white-space:nowrap}
+.abas-contr{flex-wrap:wrap}
+.abas-contr button{min-width:0;white-space:nowrap;flex:1 1 auto;padding:0 12px}
 @media (max-width:560px){.abas-contr{gap:5px}.abas-contr button{flex:1 1 auto;font-size:13px;gap:4px;padding:0 6px}.abas-contr button svg{display:none}}
 @media (max-width:360px){.abas-contr button{font-size:12px}}
 .bolinha{min-width:18px;height:18px;border-radius:9px;background:var(--warn);color:#fff;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;padding:0 5px;margin-left:2px}
@@ -247,7 +248,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.37';
+const VERSAO = 'v1.39';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -1303,7 +1304,9 @@ function abrirEscolhaCategoria(titulo, atual, aoEscolher, extra) {
   const fundo = document.createElement('div');
   fundo.className = 'picker-fundo'; fundo.id = 'picker';
   fundo.innerHTML = `<div class="picker" role="dialog" aria-modal="true" aria-label="Escolher categoria">
-    <div class="row between" style="gap:8px"><b class="ellip">${esc(titulo)}</b><button class="link" data-p="fechar">Cancelar</button></div>
+    <div class="row between" style="gap:12px;align-items:flex-start"><div style="min-width:0;flex:1">${typeof titulo === 'object'
+      ? `<div class="row between" style="gap:10px;align-items:baseline"><b style="overflow-wrap:anywhere">${esc(titulo.nome)}</b><b style="white-space:nowrap;font-size:17px">${esc(titulo.valor)}</b></div>${titulo.sub ? `<div class="muted small" style="overflow-wrap:anywhere;margin-top:3px">${esc(titulo.sub)}</div>` : ''}`
+      : `<b style="overflow-wrap:anywhere">${esc(titulo)}</b>`}</div><button class="link" data-p="fechar">Cancelar</button></div>
     <input class="input" type="search" placeholder="Pesquisar categoria ou subcategoria…" autocomplete="off" enterkeyhint="done" aria-label="Pesquisar categoria">
     <div class="lista" role="listbox"></div></div>`;
   document.body.appendChild(fundo);
@@ -1410,8 +1413,8 @@ function vImport() {
   const linhas = vis.slice(0, lim).map(([l, i]) => `<div class="imp-lin ${!l.incluir ? 'fora' : !l.cat ? 'falta' : ''}">
       <label class="imp-chk"><input type="checkbox" data-chg="impInc" data-i="${i}" ${l.incluir ? 'checked' : ''} aria-label="Importar ${esc(l.desc)}"></label>
       <div class="grow" style="min-width:0">
-        <div class="row between" style="gap:8px;align-items:baseline"><b class="ellip">${esc(l.desc)}</b><b style="white-space:nowrap">${eur(l.valor)}</b></div>
-        <div class="muted small ellip">${esc(dataCurta(l.data))}${l.metodo ? ' · ' + esc(l.metodo) : ''} · ${esc(l.original)}</div>
+        <div class="row between" style="gap:8px;align-items:baseline"><b style="min-width:0;overflow-wrap:anywhere">${esc(l.desc)}</b><b style="white-space:nowrap">${eur(l.valor)}</b></div>
+        <div class="muted small" style="overflow-wrap:anywhere">${esc(dataCurta(l.data))}${l.metodo ? ' · ' + esc(l.metodo) : ''} · ${esc(l.original)}</div>
         ${l.incluir ? `<button type="button" class="input imp-cat ${l.cat ? '' : 'vazio'}" data-act="impEscolher" data-i="${i}" aria-label="Categoria de ${esc(l.desc)}"><span class="ellip">${l.cat ? esc(nomeCatSub(l.cat, l.sub)) : 'Escolher categoria…'}</span>${ico('tag', 15)}</button>` : ''}
         ${l.nota ? `<div class="small imp-nota">${ico('alert', 13)} ${esc(l.nota)}</div>` : l.incluir && !l.cat ? `<div class="small imp-nota">${ico('alert', 13)} Por atribuir</div>` : l.info ? `<div class="small muted">${ico('shield', 13)} ${esc(l.info)}</div>` : l.origem === 'aprendido' ? `<div class="small muted">${ico('check', 13)} Como da última vez</div>` : ''}
       </div></div>`).join('');
@@ -4284,7 +4287,7 @@ const A = {
   calendarioSeguros: () => descarregarIcs(S.seguros.filter(s => s.ativo !== false && s.renovacao), 'seguros-renovacoes'),
   fecharImport: () => { if (S.imp && !S.imp.pendentes && (S.imp.lin || []).length && !confirm('Sair sem importar? Nada deste ficheiro fica guardado.')) return; S.imp = null; render(); },
   impEscolher: (el) => { const i = Number(el.dataset.i), l = S.imp && S.imp.lin[i]; if (!l) return;
-    abrirEscolhaCategoria(l.desc + ' · ' + eurFmt.format(l.valor), l.cat ? l.cat + '|' + (l.sub || '') : '', (v) => aplicarCatImp(i, v),
+    abrirEscolhaCategoria({ nome: l.desc, valor: eurFmt.format(l.valor), sub: dataCurta(l.data) + (l.metodo ? ' · ' + l.metodo : '') + ' · ' + l.original }, l.cat ? l.cat + '|' + (l.sub || '') : '', (v) => aplicarCatImp(i, v),
       { texto: 'Transferência entre contas', nota: 'Não é despesa: o dinheiro só mudou de conta. Fica de fora e a app lembra-se para a próxima.', fazer: () => entreContasImp(i) }); },
   impMais: () => { S.imp.mostrar = (S.imp.mostrar || 100) + 100; render.manterScroll = true; render(); },
   impFiltro: (el) => { S.imp.filtro = el.dataset.f; S.imp.mostrar = 100; render.manterScroll = true; render(); },
