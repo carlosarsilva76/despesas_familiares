@@ -247,7 +247,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.35';
+const VERSAO = 'v1.36';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -1282,8 +1282,18 @@ function aplicarCatImp(i, valor) {
   render.manterScroll = true; render();
 }
 
+/* transferência entre contas próprias: fica de fora; os iguais do ficheiro também */
+function entreContasImp(i) {
+  const l = S.imp && S.imp.lin[i]; if (!l) return;
+  const nota = 'Transferência entre contas (não é despesa)';
+  let n = 0;
+  S.imp.lin.forEach(o => { if (o === l || (l.chave && o.incluir && !o.cat && o.chave === l.chave)) { o.incluir = false; o.cat = null; o.sub = null; o.nota = nota; if (o !== l) n++; } });
+  toast('Fica de fora' + (n ? ' · também ' + n + (n === 1 ? ' movimento igual' : ' movimentos iguais') : ''));
+  render.manterScroll = true; render();
+}
+
 /* janela por cima da app: caixa de pesquisa e lista com scroll; não é redesenhada pelo render() */
-function abrirEscolhaCategoria(titulo, atual, aoEscolher) {
+function abrirEscolhaCategoria(titulo, atual, aoEscolher, extra) {
   fecharEscolhaCategoria();
   const ops = [];
   catsAtivas().forEach(c => { ops.push({ v: c.id + '|', cat: c, nome: c.nome, txt: norm(c.nome) });
@@ -1298,28 +1308,43 @@ function abrirEscolhaCategoria(titulo, atual, aoEscolher) {
     <div class="lista" role="listbox"></div></div>`;
   document.body.appendChild(fundo);
   const inp = fundo.querySelector('input'), lista = fundo.querySelector('.lista');
-  let vis = [], sel = 0;
+  let vis = [], sel = 0, modoSub = null;    // modoSub: nome da subcategoria a criar, à espera da categoria-mãe
   const desenha = () => {
+    if (modoSub) {
+      lista.innerHTML = `<div class="grupo">Em que categoria fica «${esc(modoSub)}»?</div>` + catsAtivas().map(c => `<button type="button" class="op cat" data-mae="${esc(c.id)}">${esc(c.nome)}</button>`).join('') + `<button type="button" class="op" data-p="voltar"><small>‹ Voltar</small></button>`;
+      return;
+    }
     const q = norm(inp.value).trim().split(/\s+/).filter(Boolean);
     vis = q.length ? ops.filter(o => q.every(w => o.txt.includes(w))) : ops;
     const top = !q.length ? Object.keys(usadas).sort((a, b) => usadas[b] - usadas[a]).slice(0, 5).map(k => ops.find(o => o.v === k)).filter(Boolean) : [];
     const linha = (o, k, cheio) => { const curto = o.sub && !cheio;
       return `<button type="button" class="op ${curto ? 'sub' : 'cat'} ${k === sel && inp.value.trim() ? 'on' : ''}" data-v="${esc(o.v)}" role="option" aria-selected="${o.v === atual}">${curto ? esc(o.sub.nome) : esc(o.cat.nome) + (o.sub ? ' <small>›</small> ' + esc(o.sub.nome) : '')}${o.v === atual ? ' <small>· atual</small>' : ''}</button>`; };
     let html = '';
+    if (extra && !q.length) html += `<button type="button" class="op cat" data-p="extra">${ico('transfer', 15)} ${esc(extra.texto)}<br><small>${esc(extra.nota)}</small></button>`;
+    const nomeNovo = inp.value.trim().replace(/\s+/g, ' ');
+    const criar = isAdmin() && nomeNovo && !ops.some(o => norm(o.sub ? o.sub.nome : o.cat.nome) === norm(nomeNovo))
+      ? `<div class="grupo">Criar</div><button type="button" class="op cat" data-p="novaCat">${ico('plus', 15)} Nova categoria «${esc(nomeNovo)}»</button><button type="button" class="op cat" data-p="novaSub">${ico('plus', 15)} Nova subcategoria «${esc(nomeNovo)}»…</button>` : '';
     if (top.length) html += `<div class="grupo">Usadas neste ficheiro</div>` + top.map(o => linha(o, -1, true)).join('') + `<div class="grupo">Todas</div>`;
     html += vis.map((o, k) => linha(o, k, q.length > 0)).join('');
-    lista.innerHTML = html || '<div class="muted" style="padding:14px 10px">Nenhuma categoria com esse nome. Podes criá-la em Casa › Categorias.</div>';
+    lista.innerHTML = (html || (criar ? '' : `<div class="muted" style="padding:14px 10px">Nenhuma categoria com esse nome.${isAdmin() ? '' : ' Pede ao administrador para a criar.'}</div>`)) + criar;
   };
   const escolhe = (v) => { fecharEscolhaCategoria(); aoEscolher(v); };
   inp.addEventListener('input', () => { sel = 0; desenha(); lista.scrollTop = 0; });
   inp.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); if (vis[sel]) escolhe(vis[sel].v); }
+    if (e.key === 'Enter') { e.preventDefault(); if (inp.value.trim() && vis[sel]) escolhe(vis[sel].v); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(sel + 1, vis.length - 1); desenha(); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(sel - 1, 0); desenha(); }
   });
   fundo.addEventListener('click', (e) => {
     e.stopPropagation();
     const b = e.target.closest('[data-v]'); if (b) return escolhe(b.dataset.v);
+    const p = e.target.closest('[data-p]'), m = e.target.closest('[data-mae]');
+    const nomeNovo = inp.value.trim();
+    if (p && p.dataset.p === 'extra') { fecharEscolhaCategoria(); return extra.fazer(); }
+    if (p && p.dataset.p === 'novaCat') { fecharEscolhaCategoria(); criarCatSub('cat', nomeNovo).then(v => { if (v) aoEscolher(v); }); return; }
+    if (p && p.dataset.p === 'novaSub') { modoSub = nomeNovo.slice(0, 60); inp.disabled = true; desenha(); return; }
+    if (p && p.dataset.p === 'voltar') { modoSub = null; inp.disabled = false; desenha(); return; }
+    if (m) { const nome = modoSub; fecharEscolhaCategoria(); criarCatSub('sub', nome, m.dataset.mae).then(v => { if (v) aoEscolher(v); }); return; }
     if (e.target === fundo || e.target.closest('[data-p=fechar]')) fecharEscolhaCategoria();
   });
   fundo.addEventListener('keydown', (e) => { if (e.key === 'Escape') fecharEscolhaCategoria(); });
@@ -1544,30 +1569,35 @@ function vEntrada() {
 function semColunaNotas(e) { return /notas/i.test((e && e.message) || '') && /column|schema cache|does not exist/i.test((e && e.message) || ''); }
 function avisoNotas() { setTimeout(() => toast('A nota não ficou guardada: falta correr o sql/despesas_notas.sql no Supabase.'), 1600); }
 /* criar categoria/subcategoria a partir do cartão da fatura (só Admin, como em Casa › Categorias) */
-async function entCriar(i, k, nome) {
-  const d = S.entrada && S.entrada.docs[i]; if (!d) return;
-  nome = String(nome || '').trim().replace(/\s+/g, ' ');
-  if (!nome) return toast('Escreve um nome');
-  const catId = String(d.f.cat || '').split('|')[0];
-  if (k === 'sub' && !catId) return toast('Escolhe primeiro a categoria');
+/* cria (ou reaproveita, se já existir com o mesmo nome) uma categoria ou subcategoria; devolve "cat|sub" */
+async function criarCatSub(k, nome, catId) {
+  nome = String(nome || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+  if (!nome) { toast('Escreve um nome'); return null; }
+  if (!isAdmin()) { toast('Só o administrador cria categorias'); return null; }
+  if (k === 'sub' && !catId) { toast('Escolhe primeiro a categoria'); return null; }
   const lista = k === 'cat' ? S.cats : S.subs.filter(x => x.categoria_id === catId);
   const igual = lista.find(x => norm(x.nome) === norm(nome));
   let id;
   if (igual) {
-    if (igual.ativa === false) return toast('Já existe, mas está arquivada. Repõe-na em Casa › Categorias.');
+    if (igual.ativa === false) { toast('Já existe, mas está arquivada. Repõe-na em Casa › Categorias.'); return null; }
     id = igual.id; toast('Já existia: ficou escolhida');
   } else {
     const ordem = lista.reduce((a, x) => Math.max(a, x.ordem || 0), 0) + 1;
     const res = k === 'cat'
       ? await sb.from('categorias').insert({ agregado_id: S.ag.id, nome, cor: PALETA[S.cats.length % PALETA.length], ordem }).select('id').single()
       : await sb.from('subcategorias').insert({ agregado_id: S.ag.id, categoria_id: catId, nome, ordem }).select('id').single();
-    if (res.error) return erro(res.error);
+    if (res.error) { erro(res.error); return null; }
     id = res.data.id;
     await carregarBase();
     toast((k === 'cat' ? 'Categoria' : 'Subcategoria') + ' criada');
   }
-  d.f.cat = k === 'cat' ? id + '|' : catId + '|' + id;
-  d.criar = null;
+  return k === 'cat' ? id + '|' : catId + '|' + id;
+}
+async function entCriar(i, k, nome) {
+  const d = S.entrada && S.entrada.docs[i]; if (!d) return;
+  const v = await criarCatSub(k, nome, String(d.f.cat || '').split('|')[0]);
+  if (!v) return;
+  d.f.cat = v; d.criar = null;
   render.manterScroll = true; render();
 }
 async function entMarcar(d, estado, despesaId) {
@@ -3103,13 +3133,14 @@ async function carregarFaturacao() {
   if (!eEmpresa()) return;
   const id = S.ag.id, h = new Date(), d0 = new Date(h.getFullYear(), h.getMonth() - 18, 1);
   const desde = d0.getFullYear() + '-' + pad(d0.getMonth() + 1) + '-01';
-  const [d, r] = await Promise.all([
+  const [d, r, m] = await Promise.all([
     sb.from('faturacao').select('toc_id, tipo, numero, data, cliente, nif, total, faturas, anulado, atualizado_em').eq('agregado_id', id).gte('data', desde).order('data', { ascending: false }).limit(5000),
-    sb.from('recebimentos').select('id, data, valor, descricao, estado, documento, nota').eq('agregado_id', id).gte('data', desde).order('data', { ascending: false }).limit(5000)]);
+    sb.from('recebimentos').select('id, data, valor, descricao, estado, documento, nota').eq('agregado_id', id).gte('data', desde).order('data', { ascending: false }).limit(5000),
+    sb.from('movimentos').select('data, valor').eq('agregado_id', id).eq('estado', 'ignorado').gte('data', desde).limit(5000)]);
   if (!S.ag || S.ag.id !== id) return;
   const e = d.error || r.error;
   if (e) { console.warn(e); S.fat = { erro: /does not exist|could not find|42P01|PGRST20/i.test((e.message || '') + ' ' + (e.code || '')) ? 'tabela' : 'outro', docs: [], recs: [], v: 0 }; return; }
-  S.fat = { docs: d.data || [], recs: r.data || [], v: 1 };
+  S.fat = { docs: d.data || [], recs: r.data || [], fora: m.error ? [] : (m.data || []), v: 1 };
 }
 
 /* liga cada entrada do banco a um documento do TOConline (mesmo valor, data próxima, nome do cliente no descritivo) */
@@ -3123,7 +3154,7 @@ function cruzarFaturacao() {
   /* recibos e faturas-recibo representam dinheiro recebido; faturas só quando não têm recibo */
   const cand = docs.filter(d => /^(FR|FS|VD|RC)$/.test(d.tipo) || (d.tipo === 'FT' && !(pagoFT[d.toc_id] > 0.004)));
   const usados = new Set(), inicio = F.docs.length ? F.docs.map(d => d.data).sort()[0] : null;
-  const faturados = [], porFaturar = [], ignorados = [], antes = [];
+  const faturados = [], porFaturar = [], ignorados = [], antes = [], entreContas = [], foraUsadas = new Set();
   F.recs.filter(r => r.estado === 'ligado').forEach(r => { const d = porId[r.documento]; if (d) { usados.add(d.toc_id); faturados.push({ r, d, manual: true }); } else porFaturar.push({ r, perdido: true }); });
   F.recs.filter(r => r.estado === 'ignorado').forEach(r => ignorados.push({ r }));
   F.recs.filter(r => r.estado === 'auto').slice().sort((a, b) => (a.data < b.data ? -1 : 1)).forEach(r => {
@@ -3138,14 +3169,18 @@ function cruzarFaturacao() {
       const p = (nome.some(w => nd.includes(w)) ? 100 : 0) + (d.tipo === 'RC' || d.tipo === 'FR' ? 5 : 0) - Math.abs(dias);
       if (p > pont) { pont = p; melhor = d; }
     });
-    if (melhor) { usados.add(melhor.toc_id); faturados.push({ r, d: melhor }); } else porFaturar.push({ r });
+    if (melhor) { usados.add(melhor.toc_id); faturados.push({ r, d: melhor }); return; }
+    /* saiu o mesmo valor de outra conta (e ficou de fora na importação) até 3 dias antes ou depois: é transferência entre contas */
+    const k = (F.fora || []).findIndex((x, j) => !foraUsadas.has(j) && Math.abs(Number(x.valor) - Number(r.valor)) < 0.005 && Math.abs(t - dataDe(x.data).getTime()) <= 3 * 864e5);
+    if (k >= 0) { foraUsadas.add(k); entreContas.push({ r }); return; }
+    porFaturar.push({ r });
   });
   const porReceber = docs.filter(d => d.tipo === 'FT' && !usados.has(d.toc_id))
     .map(d => ({ d, falta: Math.round((Number(d.total) - (pagoFT[d.toc_id] || 0)) * 100) / 100 })).filter(x => x.falta > 0.009);
   const livres = cand.filter(d => !usados.has(d.toc_id));
   const ord = (a, b) => (a.r.data < b.r.data ? 1 : -1);
   const ultima = F.docs.reduce((m, d) => (d.atualizado_em > m ? d.atualizado_em : m), '');
-  const r = { faturados: faturados.sort(ord), porFaturar: porFaturar.sort(ord), ignorados: ignorados.sort(ord), antes, inicio, livres,
+  const r = { faturados: faturados.sort(ord), porFaturar: porFaturar.sort(ord), ignorados: ignorados.concat(entreContas.map(x => Object.assign(x, { auto: true }))).sort(ord), antes, inicio, livres,
     porReceber: porReceber.sort((a, b) => (a.d.data < b.d.data ? 1 : -1)), ultima,
     totFaltar: porFaturar.reduce((a, x) => a + Number(x.r.valor), 0), totReceber: porReceber.reduce((a, x) => a + x.falta, 0) };
   F._cruz = { v: F.v, r };
@@ -3163,11 +3198,11 @@ function cartaoRecebimento(x, modo, livres) {
     corpo = (x.perdido ? `<div class="small aviso-txt">${ico('alert', 13)} O documento escolhido já não aparece no TOConline (anulado?)</div>` : '') + (pode ? `
       <div class="row" style="gap:14px;flex-wrap:wrap;align-items:center">
         ${opc ? `<select class="input" style="flex:1;min-width:180px" data-chg="recLigar" data-id="${r.id}" aria-label="Ligar ${esc(r.descricao)} a um documento"><option value="">Já tem fatura? Escolhe-a…</option>${opc}</select>` : ''}
-        <button class="link small" data-act="recIgnorar" data-id="${r.id}">Não precisa de fatura</button></div>` : '');
+        <button class="link small" data-act="recIgnorar" data-id="${r.id}">Não precisa de fatura (ex.: entre contas)</button></div>` : '');
   } else if (modo === 'faturado') {
     corpo = `<div class="small">${ico('check', 13)} ${esc(docTxt(x.d))} <span class="muted">· ${esc(dataCurta(x.d.data))}${x.manual ? ' · ligado à mão' : ''}</span></div>${pode && x.manual ? `<button class="link small" data-act="recRepor" data-id="${r.id}">Desligar</button>` : ''}`;
   } else if (modo === 'ignorado') {
-    corpo = pode ? `<button class="link small" data-act="recRepor" data-id="${r.id}">Repor</button>` : '';
+    corpo = x.auto ? `<div class="small muted">${ico('transfer', 13)} Entre contas: saiu o mesmo valor de outra conta da empresa</div>` : pode ? `<button class="link small" data-act="recRepor" data-id="${r.id}">Repor</button>` : '';
   }
   return `<div class="card stack" style="gap:6px">
     <div class="row between" style="gap:8px;align-items:baseline"><b class="ellip">${esc(limparDesc(r.descricao))}</b><b style="white-space:nowrap">${eur(r.valor)}</b></div>
@@ -3198,7 +3233,7 @@ function vFaturacao(desk) {
       <div class="row between" style="gap:8px;align-items:baseline"><b class="ellip">${esc(x.d.cliente || x.d.numero)}</b><b style="white-space:nowrap">${eur(x.falta)}</b></div>
       <div class="muted small">${esc(x.d.numero)} · ${esc(dataCurta(x.d.data))}${Math.abs(x.falta - x.d.total) > 0.009 ? ' · total ' + esc(eurFmt.format(Number(x.d.total))) : ''}</div></div>`).join('')) : ''}
     ${c.faturados.length ? `<details class="card"><summary><b>Já faturado</b> <span class="muted small">${c.faturados.length}</span></summary><div class="stack" style="margin-top:10px">${c.faturados.slice(0, 150).map(x => cartaoRecebimento(x, 'faturado')).join('')}</div></details>` : ''}
-    ${c.ignorados.length ? `<details class="card"><summary><b>Não precisam de fatura</b> <span class="muted small">${c.ignorados.length}</span></summary><div class="stack" style="margin-top:10px">${c.ignorados.map(x => cartaoRecebimento(x, 'ignorado')).join('')}</div></details>` : ''}
+    ${c.ignorados.length ? `<details class="card"><summary><b>Não precisam de fatura (entre contas e outros)</b> <span class="muted small">${c.ignorados.length}</span></summary><div class="stack" style="margin-top:10px">${c.ignorados.map(x => cartaoRecebimento(x, 'ignorado')).join('')}</div></details>` : ''}
     ${c.antes.length && c.inicio ? `<div class="muted small">${c.antes.length} ${c.antes.length === 1 ? 'entrada anterior' : 'entradas anteriores'} a ${esc(dataCurta(c.inicio))} não ${c.antes.length === 1 ? 'entra' : 'entram'} nas contas: o TOConline só foi lido a partir dessa data.</div>` : ''}
   </div>`;
 }
@@ -4230,7 +4265,8 @@ const A = {
   calendarioSeguros: () => descarregarIcs(S.seguros.filter(s => s.ativo !== false && s.renovacao), 'seguros-renovacoes'),
   fecharImport: () => { if (S.imp && !S.imp.pendentes && (S.imp.lin || []).length && !confirm('Sair sem importar? Nada deste ficheiro fica guardado.')) return; S.imp = null; render(); },
   impEscolher: (el) => { const i = Number(el.dataset.i), l = S.imp && S.imp.lin[i]; if (!l) return;
-    abrirEscolhaCategoria(l.desc + ' · ' + eurFmt.format(l.valor), l.cat ? l.cat + '|' + (l.sub || '') : '', (v) => aplicarCatImp(i, v)); },
+    abrirEscolhaCategoria(l.desc + ' · ' + eurFmt.format(l.valor), l.cat ? l.cat + '|' + (l.sub || '') : '', (v) => aplicarCatImp(i, v),
+      { texto: 'Transferência entre contas', nota: 'Não é despesa: o dinheiro só mudou de conta. Fica de fora e a app lembra-se para a próxima.', fazer: () => entreContasImp(i) }); },
   impMais: () => { S.imp.mostrar = (S.imp.mostrar || 100) + 100; render.manterScroll = true; render(); },
   impFiltro: (el) => { S.imp.filtro = el.dataset.f; S.imp.mostrar = 100; render.manterScroll = true; render(); },
   importarExtrato: () => importarExtrato(),
