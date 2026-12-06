@@ -248,7 +248,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.42';
+const VERSAO = 'v1.43';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -659,7 +659,7 @@ async function abrirAgregado(id) {
   S.perfil = lig.perfil;
   try { localStorage.setItem('dc_agregado', id); } catch (e) {}
   S.credForm = null; S.segForm = null; S.imoForm = null; S.docForm = null;
-  S.imp = null; S.entrada = null;
+  S.imp = null; S.entrada = null; S.repet = null;
   await Promise.all([carregarBase(), carregarMes(), carregarCreditos(), carregarPendentes(), carregarSeguros(), carregarMensais(), carregarImoveis(), carregarEntrada()]);
   await carregarFotos();
   novoForm();
@@ -775,6 +775,7 @@ async function carregarMes() {
     if (r.error) { console.warn(r.error); break; }
     (r.data || []).forEach(a => { (S.anexos[a.despesa_id] = S.anexos[a.despesa_id] || []).push(a); });
   }
+  await carregarRepetidas();
 }
 
 async function carregarUrlsAnexos(despesaId) {
@@ -1670,6 +1671,158 @@ async function entTirar(i, msg) {
   toast(msg);
   await Promise.all([carregarEntrada(), carregarMes()]);
   render.manterScroll = true; render();
+}
+
+/* =====================================================================
+   DESPESAS REPETIDAS — duas despesas com o mesmo valor, a até 7 dias uma
+   da outra (p.ex. a fatura do email e a linha do extrato). Decide-se: juntar (fica uma, com as faturas e notas
+   das duas), apagar uma, ou «não são repetidas» (fica lembrado).
+   ===================================================================== */
+const REP_DIAS = 7, REP_LS = 'dc_nao_repetidas';
+function parRep(a, b) { return a < b ? a + '|' + b : b + '|' + a; }
+async function lerDispensadas() {
+  const r = await sb.from('despesas_nao_repetidas').select('a, b').eq('agregado_id', S.ag.id);
+  if (!r.error) { S.repSemTabela = false; return new Set((r.data || []).map(x => parRep(x.a, x.b))); }
+  S.repSemTabela = true;
+  try { return new Set((JSON.parse(localStorage.getItem(REP_LS) || '{}')[S.ag.id]) || []); } catch (e) { return new Set(); }
+}
+async function carregarRepetidas() {
+  S.repetidas = [];
+  if (!S.ag || !podeEscrever()) return;
+  const desde = new Date(); desde.setDate(desde.getDate() - 120);
+  const de = desde.getFullYear() + '-' + pad(desde.getMonth() + 1) + '-' + pad(desde.getDate());
+  let todas = [];
+  for (let i = 0; i < 6000; i += 1000) {
+    const r = await sb.from('despesas').select('*').eq('agregado_id', S.ag.id).gte('data', de).order('data').order('id').range(i, i + 999);
+    if (r.error) { console.warn(r.error); return; }
+    todas = todas.concat(r.data || []);
+    if ((r.data || []).length < 1000) break;
+  }
+  const fora = await lerDispensadas();
+  const porValor = {};
+  todas.forEach(d => { const k = Math.round(Number(d.valor) * 100); (porValor[k] = porValor[k] || []).push(d); });
+  const pares = [];
+  Object.values(porValor).forEach(g => {
+    for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) {
+      const a = g[i], b = g[j];
+      if (Math.abs(dataDe(a.data) - dataDe(b.data)) > REP_DIAS * 864e5) continue;
+      if (a.atcud && b.atcud && a.atcud !== b.atcud) continue;                    // duas faturas diferentes
+      if (fora.has(parRep(a.id, b.id))) continue;
+      pares.push([a, b]);
+    }
+  });
+  S.repetidas = pares.sort((x, y) => (x[0].data < y[0].data ? 1 : -1));
+}
+function vAlertaRepetidas() {
+  const n = (S.repetidas || []).length;
+  if (!n || !podeEscrever()) return '';
+  return `<button class="card atalho imp-alerta" data-act="abrirRepetidas" aria-label="Ver despesas que podem estar repetidas">
+    <span class="badge">${ico('alert', 20)}</span>
+    <span class="grow"><b style="display:block">${n === 1 ? 'Uma despesa pode estar repetida' : n + ' despesas podem estar repetidas'}</b><span class="muted small" style="display:block">Mesmo valor, com poucos dias de diferença</span></span>${ico('dir', 18)}</button>`;
+}
+async function abrirRepetidas() {
+  S.repet = { lendo: true }; S.tab = 'nova'; render.reset = ['nova', 'm-nova']; render();
+  await carregarRepetidas();
+  const ids = [...new Set(S.repetidas.flat().map(d => d.id))], anexos = {};
+  for (let i = 0; i < ids.length; i += 150) {
+    const r = await sb.from('anexos').select('*').in('despesa_id', ids.slice(i, i + 150)).order('criado_em');
+    if (r.error) { console.warn(r.error); break; }
+    (r.data || []).forEach(a => { (anexos[a.despesa_id] = anexos[a.despesa_id] || []).push(a); });
+  }
+  S.repet = { anexos };
+  render.manterScroll = true; render();
+}
+function vRepetidas() {
+  const e = S.repet;
+  const topo = `<div class="row between"><h1>Despesas repetidas?</h1><button class="link" data-act="fecharRepetidas">Fechar</button></div>`;
+  if (e.lendo) return `<div class="stack">${topo}<div class="card row" style="gap:12px"><span class="spin" aria-hidden="true"></span><span>A procurar…</span></div></div>`;
+  const lado = (d, outra, i) => {
+    const c = catById(d.categoria_id) || { nome: '?' }, s = d.subcategoria_id ? subById(d.subcategoria_id) : null;
+    const an = e.anexos[d.id] || [];
+    const pode = podeEditar(d) && podeEditar(outra);
+    return `<div class="stack" style="gap:6px;padding:10px 12px;border:1px solid var(--line);border-radius:12px">
+      <div class="row between" style="gap:8px;align-items:baseline"><b style="overflow-wrap:anywhere">${esc(d.descricao || (s ? s.nome : c.nome))}</b><b style="white-space:nowrap">${eur(d.valor)}</b></div>
+      <div class="muted small" style="overflow-wrap:anywhere">${esc([dataTxt(dataDe(d.data)), c.nome + (s ? ' › ' + s.nome : ''), d.metodo ? METODOS[d.metodo] || d.metodo : '', nomeMembro(d.pago_por)].filter(Boolean).join(' · '))}</div>
+      ${d.notas ? `<div class="small" style="overflow-wrap:anywhere">${ico('pencil', 13)} ${esc(d.notas)}</div>` : ''}
+      ${an.length ? an.map(a => `<button class="link small" style="align-self:flex-start" data-act="repVer" data-p="${esc(a.path)}">${ico('clip', 14)} ${esc(a.nome || 'Fatura')}</button>`).join('') : '<span class="muted small">Sem fatura anexada</span>'}
+      ${pode ? `<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:4px">
+        <button class="btn" style="flex:1;min-height:42px;font-size:14px" data-act="repFicar" data-i="${i}" data-id="${d.id}">${ico('check', 16)} Ficar com esta</button>
+        <button class="btn sec" style="flex:none;min-height:42px;font-size:14px" data-act="repApagar" data-i="${i}" data-id="${d.id}">Apagar</button></div>` : ''}
+    </div>`;
+  };
+  const cartao = ([a, b], i) => `<div class="card stack" style="gap:10px">
+      ${lado(a, b, i)}${lado(b, a, i)}
+      <span class="muted small">«Ficar com esta» junta as duas: a outra é apagada e as faturas, notas e dados que só ela tinha passam para esta.</span>
+      <button class="btn sec" data-act="repNao" data-i="${i}">Não são repetidas</button>
+    </div>`;
+  return `<div class="stack">${topo}
+    <span class="muted small">Despesas com o mesmo valor e até ${REP_DIAS} dias de diferença (por exemplo, a fatura que chegou por email e a linha do extrato do banco, ou a mesma linha importada duas vezes).</span>
+    ${S.repetidas.length ? S.repetidas.map(cartao).join('') : `<div class="card empty">${ico('check', 28)}<b>Nada repetido</b><span class="muted">Quando aparecerem duas despesas iguais, a app avisa no Início.</span></div>`}
+  </div>`;
+}
+async function repDepois(msg) {
+  toast(msg);
+  await carregarMes();
+  await abrirRepetidas();
+}
+async function repNao(i) {
+  const p = S.repetidas[i]; if (!p) return;
+  const [a, b] = [p[0].id, p[1].id].sort();
+  const r = await sb.from('despesas_nao_repetidas').insert({ agregado_id: S.ag.id, a, b });
+  if (r.error && !/duplicate key/i.test(r.error.message || '')) {
+    if (!/despesas_nao_repetidas|relation|schema cache/i.test(r.error.message || '')) return erro(r.error);
+    try { const o = JSON.parse(localStorage.getItem(REP_LS) || '{}'); o[S.ag.id] = [...new Set([...(o[S.ag.id] || []), parRep(a, b)])]; localStorage.setItem(REP_LS, JSON.stringify(o)); } catch (e) {}
+    setTimeout(() => toast('Ficou guardado só neste aparelho: falta correr o sql/despesas_repetidas.sql no Supabase.'), 1600);
+  }
+  S.repetidas.splice(i, 1);
+  toast('Ficam as duas');
+  render.manterScroll = true; render();
+}
+async function repApagar(i, id) {
+  const p = S.repetidas[i]; if (!p || S.repet.aGravar) return;
+  const d = p.find(x => x.id === id); if (!d || !podeEditar(d)) return;
+  const an = S.repet.anexos[id] || [];
+  if (!confirm(`Apagar a despesa «${d.descricao || 'sem descrição'}» de ${eurFmt.format(d.valor)} (${dataTxt(dataDe(d.data))})${an.length ? ' e a fatura anexada' : ''}? Não dá para desfazer.`)) return;
+  S.repet.aGravar = true;
+  if (an.length) { const rm = await sb.storage.from(BUCKET_FAT).remove(an.map(a => a.path)); if (rm.error) console.warn(rm.error); }
+  const r = await sb.from('despesas').delete().eq('id', id);
+  S.repet.aGravar = false;
+  if (r.error) return erro(r.error);
+  await repDepois('Despesa apagada');
+}
+/* fica «fica»; a outra é apagada depois de lhe passar as faturas, a nota e o que faltar */
+async function repFicar(i, id) {
+  const p = S.repetidas[i]; if (!p || S.repet.aGravar) return;
+  const fica = p.find(x => x.id === id), sai = p.find(x => x.id !== id);
+  if (!fica || !sai || !podeEditar(fica) || !podeEditar(sai)) return;
+  if (!confirm(`Juntar as duas e ficar só com «${fica.descricao || 'esta'}»? A outra despesa é apagada; as faturas e notas dela passam para esta.`)) return;
+  S.repet.aGravar = true;
+  try {
+    /* 1. faturas: copiar para a pasta da despesa que fica e registá-las nela */
+    for (const a of (S.repet.anexos[sai.id] || [])) {
+      const novo = S.ag.id + '/faturas/' + fica.id + '/' + a.path.split('/').pop();
+      const cp = await sb.storage.from(BUCKET_FAT).copy(a.path, novo);
+      if (cp.error && !/exist/i.test(cp.error.message || '')) throw cp.error;
+      const ins = await sb.from('anexos').insert({ agregado_id: S.ag.id, despesa_id: fica.id, path: novo, nome: a.nome, tipo: a.tipo, tamanho: a.tamanho });
+      if (ins.error && !/duplicate key/i.test(ins.error.message || '')) { await sb.storage.from(BUCKET_FAT).remove([novo]); throw ins.error; }
+      const de = await sb.from('documentos_entrada').update({ path: novo, despesa_id: fica.id }).eq('path', a.path);
+      if (de.error) console.warn(de.error);
+    }
+    /* 2. dados que só a outra tinha */
+    const upd = {};
+    ['metodo', 'nif_vendedor', 'atcud', 'subcategoria_id'].forEach(k => { if (k in fica && !fica[k] && sai[k]) upd[k] = sai[k]; });
+    if (!fica.descricao && sai.descricao) upd.descricao = sai.descricao;
+    if ('notas' in fica && sai.notas && sai.notas !== fica.notas) upd.notas = [fica.notas, sai.notas].filter(Boolean).join('\n').slice(0, 300);
+    if (upd.subcategoria_id && (subById(upd.subcategoria_id) || {}).categoria_id !== fica.categoria_id) delete upd.subcategoria_id;
+    if (Object.keys(upd).length) { const u = await sb.from('despesas').update(upd).eq('id', fica.id); if (u.error) throw u.error; }
+    /* 3. apagar a outra (e os ficheiros antigos) */
+    const velhos = (S.repet.anexos[sai.id] || []).map(a => a.path);
+    const del = await sb.from('despesas').delete().eq('id', sai.id);
+    if (del.error) throw del.error;
+    if (velhos.length) { const rm = await sb.storage.from(BUCKET_FAT).remove(velhos); if (rm.error) console.warn(rm.error); }
+  } catch (err) { S.repet.aGravar = false; return erro(err); }
+  S.repet.aGravar = false;
+  await repDepois('Despesas juntas');
 }
 
 function vCtaExtrato() {
@@ -3680,6 +3833,7 @@ function vInicio() {
     ${vAlertaMensais()}
     ${vAlertaPendentes()}
     ${vAlertaEntrada()}
+    ${vAlertaRepetidas()}
     ${vAlertaSeguros()}
     ${vAlertaImoveis()}
     ${vAlertaSubscricoes()}
@@ -3695,6 +3849,7 @@ function vInicio() {
 function vNova() {
   if (S.imp) return vImport();
   if (S.entrada) return vEntrada();
+  if (S.repet) return vRepetidas();
   const f = S.form;
   if (!catsAtivas().length) return `<div class="stack"><h1>Nova despesa</h1><div class="card muted">Ainda não há categorias ativas. ${isAdmin() ? 'Cria-as em Casa › Categorias.' : 'Pede ao admin para as criar.'}</div></div>`;
   const cat = catById(f.cat);
@@ -4302,6 +4457,12 @@ const A = {
   importarExtrato: () => importarExtrato(),
   abrirPendentes: () => abrirPendentes(),
   abrirEntrada: () => abrirEntrada().catch(erro),
+  abrirRepetidas: () => abrirRepetidas(),
+  fecharRepetidas: () => { S.repet = null; S.tab = 'inicio'; render(); },
+  repVer: (el) => abrirFicheiroPrivado(el.dataset.p, 'Não consegui abrir a fatura'),
+  repFicar: (el) => repFicar(Number(el.dataset.i), el.dataset.id),
+  repApagar: (el) => repApagar(Number(el.dataset.i), el.dataset.id),
+  repNao: (el) => repNao(Number(el.dataset.i)),
   fecharEntrada: () => { S.entrada = null; S.tab = 'inicio'; render(); },
   entMetodo: (el) => { const d = S.entrada && S.entrada.docs[Number(el.dataset.i)]; if (!d) return; d.f.metodo = d.f.metodo === el.dataset.k ? '' : el.dataset.k; render.manterScroll = true; render(); },
   entNova: (el) => { const d = S.entrada && S.entrada.docs[Number(el.dataset.i)]; if (!d) return; d.criar = el.dataset.k; render.manterScroll = true; render(); const n = document.getElementById('enN' + el.dataset.i); if (n) n.focus(); },
@@ -4333,7 +4494,7 @@ const A = {
     if (S.tab === 'nova' && !S.editId && !S.form.valor) { const v = document.getElementById('fValor'); if (v) v.focus(); }
   },
   mes: async (el) => { S.mes = new Date(S.mes.getFullYear(), S.mes.getMonth() + Number(el.dataset.d), 1); S.aberta = null; await carregarMes(); render(); },
-  editar: async (el) => { const d = S.despesas.find(x => x.id === el.dataset.id); if (!d || !podeEditar(d)) return; libertarPend(); formDe(d); await carregarUrlsAnexos(d.id); S.tab = 'nova'; render.reset = ['nova']; render(); },
+  editar: async (el) => { const d = S.despesas.find(x => x.id === el.dataset.id); if (!d || !podeEditar(d)) return; S.entrada = null; S.repet = null; libertarPend(); formDe(d); await carregarUrlsAnexos(d.id); S.tab = 'nova'; render.reset = ['nova']; render(); },
   tirarPend: (el) => { lerCamposForm(); const p = S.form.pend.splice(Number(el.dataset.i), 1)[0]; if (p && p.preview) URL.revokeObjectURL(p.preview); if (p && S.form.qr && S.form.qr.file === p.file) S.form.qr = null; render.manterScroll = true; render(); },
   abrirNova: (el) => { lerCamposForm(); S.form.criar = el.dataset.k; render.manterScroll = true; render(); const i = document.getElementById('inCriar'); if (i) i.focus(); },
   fecharNova: () => { lerCamposForm(); S.form.criar = null; render.manterScroll = true; render(); },
