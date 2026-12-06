@@ -248,7 +248,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.43';
+const VERSAO = 'v1.44';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -1204,14 +1204,34 @@ function movimentosDe(rows, col) {
   return { lin, entradas, semSinal, semEfeito, ent };
 }
 
+/* o que já veio sozinho do banco (open banking, pelo Mac): mesma data e valor, porque o descritivo do banco pode ser outro */
+async function tirarJaDoBanco(lin, tabela, hashes) {
+  if (!lin.length) return { lin, n: 0 };
+  const datas = lin.map(l => l.data).sort();
+  const r = await sb.from(tabela).select('hash, data, valor').eq('agregado_id', S.ag.id).eq('origem', 'banco').gte('data', datas[0]).lte('data', datas[datas.length - 1]).limit(5000);
+  if (r.error || !(r.data || []).length) return { lin, n: 0 };   // sem a coluna origem (sql/open_banking.sql) ou nada do banco
+  const conta = {};
+  r.data.forEach(x => { if (hashes.has(x.hash)) return; const k = x.data + '|' + Math.round(Number(x.valor) * 100); conta[k] = (conta[k] || 0) + 1; });
+  const fica = lin.filter(l => { const k = l.data + '|' + Math.round(l.valor * 100); if (conta[k] > 0) { conta[k]--; return false; } return true; });
+  return { lin: fica, n: lin.length - fica.length };
+}
+
 /* atribui categorias e marca repetidos; usa a base de dados se existir a tabela movimentos */
 async function prepararMovimentos(lin, col) {
   let semTabela = false, jaImportados = 0;
+  const todos = new Set(lin.map(l => l.hash));
   if (lin.length) {
     const r = await emBlocos(lin.map(l => l.hash), (b) => sb.from('movimentos').select('hash').eq('agregado_id', S.ag.id).in('hash', b));
     if (r.error) semTabela = true;
     else { const h = new Set(r.data.map(x => x.hash)); const antes = lin.length; lin = lin.filter(l => !h.has(l.hash)); jaImportados = antes - lin.length; }
   }
+  if (!semTabela && !(col && col.rev)) { const b = await tirarJaDoBanco(lin, 'movimentos', todos); lin = b.lin; jaImportados += b.n; }
+  await enriquecerMovimentos(lin, col, semTabela);
+  return { lin, semTabela, jaImportados };
+}
+
+/* categoria aprendida, despesa já lançada, regras de ficar de fora e seguros (importação e «Por atribuir») */
+async function enriquecerMovimentos(lin, col, semTabela) {
   /* o que aprendeu: o mesmo descritivo, da última vez */
   const aprendido = {};
   if (!semTabela && lin.length) {
@@ -1245,7 +1265,6 @@ async function prepararMovimentos(lin, col) {
     const sg = seguroDoMovimento(l.original, l.valor);
     if (sg) { l.seguroId = sg.id; l.info = 'Prémio do seguro ' + sg.nome; if (!l.cat) { const p = categoriaPorPalavras('seguro'); if (p) { l.cat = p.cat; l.sub = p.sub; l.origem = 'palavra'; } } }
   });
-  return { lin, semTabela, jaImportados };
 }
 
 async function abrirExtrato(file) {
@@ -1366,8 +1385,9 @@ async function prepararEntradas(ent) {
   if (!ent.length) return { ent: [], ja: 0, semTabela: false };
   const r = await emBlocos(ent.map(l => l.hash), (b) => sb.from('recebimentos').select('hash').eq('agregado_id', S.ag.id).in('hash', b));
   if (r.error) return { ent: [], ja: 0, semTabela: true };
-  const h = new Set(r.data.map(x => x.hash)), novas = ent.filter(l => !h.has(l.hash));
-  return { ent: novas, ja: ent.length - novas.length, semTabela: false };
+  const h = new Set(r.data.map(x => x.hash));
+  const b = await tirarJaDoBanco(ent.filter(l => !h.has(l.hash)), 'recebimentos', new Set(ent.map(l => l.hash)));
+  return { ent: b.lin, ja: ent.length - b.lin.length, semTabela: false };
 }
 
 async function carregarPendentes() {
@@ -1378,8 +1398,9 @@ async function carregarPendentes() {
 async function abrirPendentes() {
   const r = await sb.from('movimentos').select('*').eq('agregado_id', S.ag.id).eq('estado', 'pendente').order('data', { ascending: false });
   if (r.error) return erro(r.error);
-  const lin = (r.data || []).map(m => ({ mid: m.id, hash: m.hash, data: m.data, valor: Number(m.valor), original: m.descricao, desc: limparDesc(m.descricao), chave: m.chave, metodo: m.metodo, cat: null, sub: null, incluir: true, origem: null, nota: '' }));
-  lin.forEach(l => { const p = categoriaPorPalavras(l.original); if (p) { l.cat = p.cat; l.sub = p.sub; l.origem = 'palavra'; } });
+  const lin = (r.data || []).map(m => ({ mid: m.id, hash: m.hash, data: m.data, valor: Number(m.valor), original: m.descricao, desc: limparDesc(m.descricao), chave: m.chave, metodo: m.metodo, conta: m.conta || null, cat: null, sub: null, incluir: true, origem: null, nota: '' }));
+  /* o mesmo que na importação: categoria da última vez, despesa já lançada, regras de ficar de fora, seguros */
+  await enriquecerMovimentos(lin, null, false);
   S.imp = { nome: 'Movimentos por atribuir', pendentes: true, lin, filtro: 'todas', pago: S.user.id };
   S.tab = 'nova'; render.reset = ['nova', 'm-nova']; render();
 }
@@ -1418,7 +1439,7 @@ function vImport() {
       <label class="imp-chk"><input type="checkbox" data-chg="impInc" data-i="${i}" ${l.incluir ? 'checked' : ''} aria-label="Importar ${esc(l.desc)}"></label>
       <div class="grow" style="min-width:0">
         <div class="row between" style="gap:8px;align-items:baseline"><b style="min-width:0;overflow-wrap:anywhere">${esc(l.desc)}</b><b style="white-space:nowrap">${eur(l.valor)}</b></div>
-        <div class="muted small" style="overflow-wrap:anywhere">${esc(dataCurta(l.data))}${l.metodo ? ' · ' + esc(l.metodo) : ''} · ${esc(l.original)}</div>
+        <div class="muted small" style="overflow-wrap:anywhere">${esc(dataCurta(l.data))}${l.metodo ? ' · ' + esc(l.metodo) : ''}${l.conta ? ' · ' + esc(l.conta) : ''} · ${esc(l.original)}</div>
         ${l.incluir ? `<button type="button" class="input imp-cat ${l.cat ? '' : 'vazio'}" data-act="impEscolher" data-i="${i}" aria-label="Categoria de ${esc(l.desc)}"><span class="ellip">${l.cat ? esc(nomeCatSub(l.cat, l.sub)) : 'Escolher categoria…'}</span>${ico('tag', 15)}</button>` : ''}
         ${l.nota ? `<div class="small imp-nota">${ico('alert', 13)} ${esc(l.nota)}</div>` : l.incluir && !l.cat ? `<div class="small imp-nota">${ico('alert', 13)} Por atribuir</div>` : l.info ? `<div class="small muted">${ico('shield', 13)} ${esc(l.info)}</div>` : l.origem === 'aprendido' ? `<div class="small muted">${ico('check', 13)} Como da última vez</div>` : ''}
       </div></div>`).join('');

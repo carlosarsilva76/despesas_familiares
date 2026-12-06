@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Ligação ao banco</title>
+<style>
+:root{--bg:#EFEAE4;--card:#FBF9F6;--ink:#2B2622;--muted:#6B6058;--line2:#D6CCC2;--accent:#5E5048;--warn:#A64B4B}
+@media (prefers-color-scheme:dark){:root{--bg:#1E1B19;--card:#2A2623;--ink:#F1ECE6;--muted:#B5AAA0;--line2:#4A423C;--accent:#C9B8A6;--warn:#E08A84}}
+html,body{margin:0;background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-system,sans-serif;font-size:16px}
+main{max-width:560px;margin:0 auto;padding:32px 16px}
+.card{background:var(--card);border-radius:20px;padding:20px;box-shadow:0 1px 2px rgba(74,63,55,.06),0 4px 14px rgba(74,63,55,.05)}
+h1{font-size:22px;margin:0 0 8px}
+p{line-height:1.5;margin:8px 0}
+.muted{color:var(--muted);font-size:14px}
+textarea{width:100%;box-sizing:border-box;min-height:90px;border-radius:14px;border:1px solid var(--line2);background:var(--bg);color:var(--ink);padding:10px;font:13px ui-monospace,Menlo,monospace;resize:vertical}
+button{min-height:50px;border-radius:16px;border:none;background:var(--accent);color:var(--card);font-weight:600;font-size:16px;padding:0 22px;margin-top:12px;cursor:pointer}
+.erro{color:var(--warn)}
+</style>
+</head>
+<body>
+<main>
+  <div class="card" id="c">
+    <h1>Ligação ao banco</h1>
+    <p class="muted">Esta página só serve para ligar as contas do banco à app Despesas da Casa.</p>
+  </div>
+</main>
+<script>
+(function () {
+  var q = new URLSearchParams(location.search), c = document.getElementById('c');
+  function el(tag, txt, cls) { var e = document.createElement(tag); if (txt) e.textContent = txt; if (cls) e.className = cls; c.appendChild(e); return e; }
+  if (q.get('error')) {
+    el('p', 'O banco não autorizou: ' + (q.get('error_description') || q.get('error')), 'erro');
+    el('p', 'Volta ao Terminal e corre outra vez o ligar_banco.sh.', 'muted');
+    return;
+  }
+  if (!q.get('code')) return;
+  el('p', 'Autorizado. Copia este endereço e cola-o no Terminal, onde diz «Endereço copiado».');
+  var t = el('textarea'); t.readOnly = true; t.value = location.href;
+  var b = el('button', 'Copiar');
+  b.onclick = function () {
+    t.select();
+    var feito = function () { b.textContent = 'Copiado ✓'; };
+    if (navigator.clipboard) navigator.clipboard.writeText(location.href).then(feito, function () { document.execCommand('copy'); feito(); });
+    else { document.execCommand('copy'); feito(); }
+  };
+  el('p', 'Depois de colado, podes fechar esta página. O código só serve uma vez e só com a chave que está no teu Mac.', 'muted');
+})();
+</script>
+</body>
+</html>
