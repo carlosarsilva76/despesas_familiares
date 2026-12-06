@@ -248,7 +248,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.41';
+const VERSAO = 'v1.42';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -296,7 +296,7 @@ function temResidual(c) { const m = modalidade(c); return m !== 'renting' && (c.
 function fimContrato(c) { if (!c.data_fim) return null; const [y, m] = String(c.data_fim).split('-').map(Number); return y && m ? new Date(y, m, 0, 23, 59) : null; }
 const IRS = { gerais: 'Despesas gerais familiares', saude: 'Saúde', educacao: 'Educação', habitacao: 'Habitação', nenhuma: 'Sem dedução' };
 const PERFIS = { admin: 'Admin', membro: 'Membro', leitura: 'Leitura' };
-const METODOS = { NUM: 'Numerário', CMB: 'Cartão multibanco', CR: 'Cartão refeição', TB: 'Transferência bancária', DD: 'Débito direto', EMP: 'Empresa' };
+const METODOS = { NUM: 'Numerário', MBS: 'MB Santander', MBR: 'MB Revolut', CMB: 'Outro cartão multibanco', CR: 'Cartão refeição', TB: 'Transferência bancária', DD: 'Débito direto', EMP: 'Empresa' };
 function ultimoMetodo() { try { const m = localStorage.getItem('dc_metodo'); return METODOS[m] ? m : ''; } catch (e) { return ''; } }
 const PALETA = ['#7A8B6F', '#C0913A', '#B8734E', '#5F7A8A', '#8A6F8F', '#A65D5D', '#4F8A85', '#6E7F4A', '#8B6A4F', '#5E5048'];
 const CORES_AVATAR = ['#5E5048', '#B8734E', '#7A8B6F', '#5F7A8A', '#8A6F8F'];
@@ -431,7 +431,9 @@ const ICON_REGRAS = [
   ['desport', 'bike'], ['casa', 'home']
 ];
 function iconeDe(nome) { const n = norm(nome); const r = ICON_REGRAS.find(x => n.includes(x[0])); return r ? r[1] : 'tag'; }
-const ICON_METODO = { NUM: 'cash', CMB: 'card', CR: 'utensils', TB: 'transfer', DD: 'repeat', EMP: 'brief' };
+/* nome nos botões (os outros mostram a sigla) */
+const METODO_BOTAO = { MBS: 'Santander', MBR: 'Revolut' };
+const ICON_METODO = { NUM: 'cash', MBS: 'card', MBR: 'card', CMB: 'card', CR: 'utensils', TB: 'transfer', DD: 'repeat', EMP: 'brief' };
 function pathCasa() { return S.ag.id + '/casa.jpg'; }
 function pathMembro(uid) { return S.ag.id + '/membros/' + uid + '.jpg'; }
 function fotoCasa() { return S.ag && S.ag.foto_em ? S.fotos[pathCasa()] : null; }
@@ -1196,7 +1198,7 @@ function movimentosDe(rows, col) {
     const valor = Math.round(Math.abs(b.v) * 100) / 100;
     const base = b.data + '|' + Math.round(valor * 100) + '|' + norm(b.desc).replace(/\s+/g, ' ');
     vistos[base] = (vistos[base] || 0) + 1;
-    lin.push({ hash: base + '#' + vistos[base], data: b.data, valor, original: b.desc.slice(0, 200), desc: limparDesc(b.desc), chave: chaveMov(b.desc), metodo: col.rev && !metodoMov(b.desc) && /card/.test(b.tipo) ? 'CMB' : metodoMov(b.desc), cat: null, sub: null, incluir: true, origem: null, nota: '', moeda: b.moeda, tipo: b.tipo });
+    lin.push({ hash: base + '#' + vistos[base], data: b.data, valor, original: b.desc.slice(0, 200), desc: limparDesc(b.desc), chave: chaveMov(b.desc), metodo: col.rev ? ((!metodoMov(b.desc) && /card/.test(b.tipo)) || metodoMov(b.desc) === 'CMB' ? 'MBR' : metodoMov(b.desc)) : metodoMov(b.desc), cat: null, sub: null, incluir: true, origem: null, nota: '', moeda: b.moeda, tipo: b.tipo });
   });
   return { lin, entradas, semSinal, semEfeito, ent };
 }
@@ -1264,6 +1266,7 @@ async function recalcularExtrato() {
   const im = S.imp;
   if (!im.col) { im.lin = []; return; }
   const m = movimentosDe(im.rows, im.col);
+  if (/santander/i.test(im.nome || '')) m.lin.forEach(l => { if (l.metodo === 'CMB') l.metodo = 'MBS'; });
   const p = await prepararMovimentos(m.lin, im.col);
   const e = eEmpresa() ? await prepararEntradas(m.ent) : { ent: [], ja: 0, semTabela: false };
   Object.assign(im, { lin: p.lin, entradas: m.entradas, semSinal: m.semSinal, semEfeito: m.semEfeito, semTabela: p.semTabela, jaImportados: p.jaImportados, pendentes: false, ent: e.ent, entJa: e.ja, entSemTabela: e.semTabela });
@@ -1553,7 +1556,7 @@ function vEntrada() {
           <button class="btn" type="submit">Criar</button>
           <button class="link" type="button" data-act="entNovaFechar" data-i="${i}">Cancelar</button></form>` : ''}</div>
       <div class="field"><label>Método de pagamento</label>
-        <div class="seg" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr))">${Object.keys(METODOS).map(k => `<button data-act="entMetodo" data-i="${i}" data-k="${k}" class="${d.f.metodo === k ? 'on' : ''}" aria-pressed="${d.f.metodo === k}" title="${METODOS[k]}">${ico(ICON_METODO[k], 17)}${k}</button>`).join('')}</div>
+        <div class="seg" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr))">${Object.keys(METODOS).map(k => `<button data-act="entMetodo" data-i="${i}" data-k="${k}" class="${d.f.metodo === k ? 'on' : ''}" aria-pressed="${d.f.metodo === k}" title="${METODOS[k]}">${ico(ICON_METODO[k], 17)}${METODO_BOTAO[k] || k}</button>`).join('')}</div>
         <div class="muted small">${d.f.metodo ? esc(METODOS[d.f.metodo]) : 'Opcional'}</div></div>
       <div class="field"><label for="enT${i}">Descrição</label><input class="input" id="enT${i}" maxlength="120" value="${esc(d.f.desc)}" data-chg="entCampo" data-i="${i}" data-k="desc"></div>
       <div class="field"><label for="enO${i}">Nota <span style="font-weight:400">(opcional)</span></label><textarea class="input" id="enO${i}" maxlength="300" rows="2" placeholder="ex.: dividir com a Teya, pedir reembolso" data-chg="entCampo" data-i="${i}" data-k="nota">${esc(d.f.nota)}</textarea></div>
@@ -3721,7 +3724,7 @@ function vNova() {
     ${cat ? `<div class="muted small row" style="gap:6px">${ico('receipt', 14)} IRS: ${esc(IRS[cat.irs])}</div>` : ''}
 
     <div class="field"><label>Método de pagamento</label>
-      <div class="seg" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr))">${Object.keys(METODOS).map(k => `<button data-act="metodo" data-k="${k}" class="${f.metodo === k ? 'on' : ''}" aria-pressed="${f.metodo === k}" title="${METODOS[k]}">${ico(ICON_METODO[k], 17)}${k}</button>`).join('')}</div>
+      <div class="seg" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr))">${Object.keys(METODOS).map(k => `<button data-act="metodo" data-k="${k}" class="${f.metodo === k ? 'on' : ''}" aria-pressed="${f.metodo === k}" title="${METODOS[k]}">${ico(ICON_METODO[k], 17)}${METODO_BOTAO[k] || k}</button>`).join('')}</div>
       <div class="muted small">${f.metodo ? esc(METODOS[f.metodo]) : 'Opcional'}</div>
     </div>
 
