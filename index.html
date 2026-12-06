@@ -140,6 +140,19 @@ textarea.input{min-height:64px;padding-top:10px;padding-bottom:10px;resize:verti
 .imp-chk{padding-top:2px}
 .imp-chk input{width:22px;height:22px;accent-color:var(--accent)}
 .imp-cat{min-height:40px;font-size:14px;margin-top:8px;padding:0 10px}
+button.imp-cat{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;text-align:left;cursor:pointer;color:var(--ink,inherit)}
+button.imp-cat .ellip{min-width:0}
+button.imp-cat.vazio{color:var(--muted)}
+.picker-fundo{position:fixed;inset:0;background:rgba(0,0,0,.38);z-index:300;display:flex;align-items:flex-end;justify-content:center}
+.picker{background:var(--card);width:100%;max-width:520px;height:min(560px,82vh);border-radius:18px 18px 0 0;display:flex;flex-direction:column;gap:10px;padding:14px 14px calc(14px + env(safe-area-inset-bottom));box-shadow:0 10px 40px rgba(0,0,0,.25)}
+.picker .lista{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;margin:0 -6px}
+.picker .op{display:block;width:100%;text-align:left;min-height:44px;padding:8px 10px;border-radius:10px;background:none;border:0;font-size:15px;color:inherit;cursor:pointer}
+.picker .op:hover,.picker .op.on{background:var(--line)}
+.picker .op.sub{padding-left:28px;font-size:14px}
+.picker .op.cat{font-weight:700}
+.picker .op small{color:var(--muted);font-weight:400}
+.picker .grupo{font-size:12px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.04em;padding:10px 10px 4px}
+@media (min-width:900px){.picker-fundo{align-items:center}.picker{border-radius:18px}}
 .imp-lin.falta .imp-cat{border-color:var(--warn)}
 .imp-nota{color:var(--warn);font-weight:600;margin-top:6px;display:flex;gap:5px;align-items:center}
 .imp-rodape{position:sticky;bottom:0;display:flex;flex-direction:column;gap:8px;padding:10px 0;background:var(--bg)}
@@ -234,7 +247,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.34';
+const VERSAO = 'v1.35';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -1255,6 +1268,67 @@ async function recalcularExtrato() {
   Object.assign(im, { lin: p.lin, entradas: m.entradas, semSinal: m.semSinal, semEfeito: m.semEfeito, semTabela: p.semTabela, jaImportados: p.jaImportados, pendentes: false, ent: e.ent, entJa: e.ja, entSemTabela: e.semTabela });
 }
 
+/* ---------------------------------------------------------------- escolher categoria (com pesquisa) */
+function nomeCatSub(c, sId) { const cat = catById(c), sub = sId ? subById(sId) : null; return cat ? cat.nome + (sub ? ' › ' + sub.nome : '') : 'Escolher categoria…'; }
+
+function aplicarCatImp(i, valor) {
+  const l = S.imp && S.imp.lin[i]; if (!l) return;
+  const [c, s] = String(valor || '').split('|');
+  l.cat = c || null; l.sub = s || null; l.origem = 'manual';
+  /* aplica aos outros movimentos iguais deste ficheiro que ainda não têm categoria */
+  let n = 0;
+  if (l.cat && l.chave) S.imp.lin.forEach(o => { if (o !== l && o.incluir && !o.cat && o.chave === l.chave) { o.cat = l.cat; o.sub = l.sub; o.origem = 'manual'; n++; } });
+  if (n) toast('Também aplicado a ' + n + (n === 1 ? ' movimento igual' : ' movimentos iguais'));
+  render.manterScroll = true; render();
+}
+
+/* janela por cima da app: caixa de pesquisa e lista com scroll; não é redesenhada pelo render() */
+function abrirEscolhaCategoria(titulo, atual, aoEscolher) {
+  fecharEscolhaCategoria();
+  const ops = [];
+  catsAtivas().forEach(c => { ops.push({ v: c.id + '|', cat: c, nome: c.nome, txt: norm(c.nome) });
+    subsDe(c.id).forEach(sb_ => ops.push({ v: c.id + '|' + sb_.id, cat: c, sub: sb_, nome: c.nome + ' › ' + sb_.nome, txt: norm(c.nome + ' ' + sb_.nome) })); });
+  /* as que já usaste neste ficheiro aparecem primeiro */
+  const usadas = {}; ((S.imp && S.imp.lin) || []).forEach(l => { if (l.cat) { const k = l.cat + '|' + (l.sub || ''); usadas[k] = (usadas[k] || 0) + 1; } });
+  const fundo = document.createElement('div');
+  fundo.className = 'picker-fundo'; fundo.id = 'picker';
+  fundo.innerHTML = `<div class="picker" role="dialog" aria-modal="true" aria-label="Escolher categoria">
+    <div class="row between" style="gap:8px"><b class="ellip">${esc(titulo)}</b><button class="link" data-p="fechar">Cancelar</button></div>
+    <input class="input" type="search" placeholder="Pesquisar categoria ou subcategoria…" autocomplete="off" enterkeyhint="done" aria-label="Pesquisar categoria">
+    <div class="lista" role="listbox"></div></div>`;
+  document.body.appendChild(fundo);
+  const inp = fundo.querySelector('input'), lista = fundo.querySelector('.lista');
+  let vis = [], sel = 0;
+  const desenha = () => {
+    const q = norm(inp.value).trim().split(/\s+/).filter(Boolean);
+    vis = q.length ? ops.filter(o => q.every(w => o.txt.includes(w))) : ops;
+    const top = !q.length ? Object.keys(usadas).sort((a, b) => usadas[b] - usadas[a]).slice(0, 5).map(k => ops.find(o => o.v === k)).filter(Boolean) : [];
+    const linha = (o, k, cheio) => { const curto = o.sub && !cheio;
+      return `<button type="button" class="op ${curto ? 'sub' : 'cat'} ${k === sel && inp.value.trim() ? 'on' : ''}" data-v="${esc(o.v)}" role="option" aria-selected="${o.v === atual}">${curto ? esc(o.sub.nome) : esc(o.cat.nome) + (o.sub ? ' <small>›</small> ' + esc(o.sub.nome) : '')}${o.v === atual ? ' <small>· atual</small>' : ''}</button>`; };
+    let html = '';
+    if (top.length) html += `<div class="grupo">Usadas neste ficheiro</div>` + top.map(o => linha(o, -1, true)).join('') + `<div class="grupo">Todas</div>`;
+    html += vis.map((o, k) => linha(o, k, q.length > 0)).join('');
+    lista.innerHTML = html || '<div class="muted" style="padding:14px 10px">Nenhuma categoria com esse nome. Podes criá-la em Casa › Categorias.</div>';
+  };
+  const escolhe = (v) => { fecharEscolhaCategoria(); aoEscolher(v); };
+  inp.addEventListener('input', () => { sel = 0; desenha(); lista.scrollTop = 0; });
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); if (vis[sel]) escolhe(vis[sel].v); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(sel + 1, vis.length - 1); desenha(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(sel - 1, 0); desenha(); }
+  });
+  fundo.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const b = e.target.closest('[data-v]'); if (b) return escolhe(b.dataset.v);
+    if (e.target === fundo || e.target.closest('[data-p=fechar]')) fecharEscolhaCategoria();
+  });
+  fundo.addEventListener('keydown', (e) => { if (e.key === 'Escape') fecharEscolhaCategoria(); });
+  desenha();
+  /* no iPhone o teclado tapa metade da lista: só abre o teclado quando há rato/teclado físico */
+  if (window.matchMedia('(pointer:fine)').matches) inp.focus();
+}
+function fecharEscolhaCategoria() { const p = document.getElementById('picker'); if (p) p.remove(); }
+
 /* entradas do extrato (empresa): tira as que já foram guardadas */
 async function prepararEntradas(ent) {
   if (!ent.length) return { ent: [], ja: 0, semTabela: false };
@@ -1307,13 +1381,13 @@ function vImport() {
   if (im.semTabela) avisos.push(isAdmin() ? 'Para a app aprender as categorias, evitar importar duas vezes e guardar os "por atribuir", corre uma vez o sql/movimentos.sql no Supabase. Até lá, os movimentos sem categoria não se guardam.' : 'Falta o administrador preparar a base de dados para importar extratos (sql/movimentos.sql). Os movimentos sem categoria não se guardam.');
   const filtros = [['todas', 'Todas', lin.length], ['falta', 'Por atribuir', k.falta.length], ['vai', 'Com categoria', k.vai.length], ['fora', 'Fora', k.fora.length]];
   const vis = lin.map((l, i) => [l, i]).filter(([l]) => im.filtro === 'todas' || (im.filtro === 'falta' ? l.incluir && !l.cat : im.filtro === 'vai' ? l.incluir && l.cat : !l.incluir));
-  const opCat = (l) => `<option value="">Escolher categoria…</option>` + catsAtivas().map(c => `<option value="${c.id}|" ${l.cat === c.id && !l.sub ? 'selected' : ''}>${esc(c.nome)}</option>` + subsDe(c.id, l.sub).map(s => `<option value="${c.id}|${s.id}" ${l.sub === s.id ? 'selected' : ''}>${esc(c.nome)} › ${esc(s.nome)}</option>`).join('')).join('');
-  const linhas = vis.map(([l, i]) => `<div class="imp-lin ${!l.incluir ? 'fora' : !l.cat ? 'falta' : ''}">
+  const lim = im.mostrar || 100;
+  const linhas = vis.slice(0, lim).map(([l, i]) => `<div class="imp-lin ${!l.incluir ? 'fora' : !l.cat ? 'falta' : ''}">
       <label class="imp-chk"><input type="checkbox" data-chg="impInc" data-i="${i}" ${l.incluir ? 'checked' : ''} aria-label="Importar ${esc(l.desc)}"></label>
       <div class="grow" style="min-width:0">
         <div class="row between" style="gap:8px;align-items:baseline"><b class="ellip">${esc(l.desc)}</b><b style="white-space:nowrap">${eur(l.valor)}</b></div>
         <div class="muted small ellip">${esc(dataCurta(l.data))}${l.metodo ? ' · ' + esc(l.metodo) : ''} · ${esc(l.original)}</div>
-        ${l.incluir ? `<select class="input imp-cat" data-chg="impCat" data-i="${i}" aria-label="Categoria de ${esc(l.desc)}">${opCat(l)}</select>` : ''}
+        ${l.incluir ? `<button type="button" class="input imp-cat ${l.cat ? '' : 'vazio'}" data-act="impEscolher" data-i="${i}" aria-label="Categoria de ${esc(l.desc)}"><span class="ellip">${l.cat ? esc(nomeCatSub(l.cat, l.sub)) : 'Escolher categoria…'}</span>${ico('tag', 15)}</button>` : ''}
         ${l.nota ? `<div class="small imp-nota">${ico('alert', 13)} ${esc(l.nota)}</div>` : l.incluir && !l.cat ? `<div class="small imp-nota">${ico('alert', 13)} Por atribuir</div>` : l.info ? `<div class="small muted">${ico('shield', 13)} ${esc(l.info)}</div>` : l.origem === 'aprendido' ? `<div class="small muted">${ico('check', 13)} Como da última vez</div>` : ''}
       </div></div>`).join('');
   const pagoSel = S.membros.length > 1 ? `<label class="field" style="flex:1"><span>Pago por</span><select class="input" data-chg="impPago">${S.membros.map(m => `<option value="${m.user_id}" ${m.user_id === im.pago ? 'selected' : ''}>${esc(m.nome)}</option>`).join('')}</select></label>` : '';
@@ -1326,6 +1400,7 @@ function vImport() {
     ${lin.length ? `${pagoSel}
       <div class="imp-filtros">${filtros.map(f => `<button data-act="impFiltro" data-f="${f[0]}" class="${im.filtro === f[0] ? 'on' : ''}" aria-pressed="${im.filtro === f[0]}">${f[1]} <span>${f[2]}</span></button>`).join('')}</div>
       <div class="card" style="padding:2px 14px">${linhas || '<div class="muted" style="padding:14px 0">Nada nesta lista.</div>'}</div>
+      ${vis.length > lim ? `<button class="btn sec" data-act="impMais">Mostrar mais ${Math.min(100, vis.length - lim)} <span class="muted small" style="font-weight:400">(faltam ${vis.length - lim})</span></button>` : ''}
       <div class="imp-rodape">
         <div class="muted small">${k.vai.length ? `${eur(k.total)} em ${k.vai.length} ${k.vai.length === 1 ? 'despesa' : 'despesas'}` : ''}${k.falta.length ? `${k.vai.length ? ' · ' : ''}${k.falta.length} por atribuir${im.semTabela ? ' (não se guardam)' : ' ficam guardados com alerta'}` : ''}${k.fora.length ? ` · ${k.fora.length} de fora` : ''}</div>
         <button class="btn" data-act="importarExtrato" ${k.vai.length || podeFalta || nEnt || (im.pendentes && k.fora.length) ? '' : 'disabled'}>${ico('check', 18)} ${im.pendentes && !k.vai.length && k.fora.length ? 'Guardar' : btnTxt}</button>
@@ -4154,7 +4229,10 @@ const A = {
   },
   calendarioSeguros: () => descarregarIcs(S.seguros.filter(s => s.ativo !== false && s.renovacao), 'seguros-renovacoes'),
   fecharImport: () => { if (S.imp && !S.imp.pendentes && (S.imp.lin || []).length && !confirm('Sair sem importar? Nada deste ficheiro fica guardado.')) return; S.imp = null; render(); },
-  impFiltro: (el) => { S.imp.filtro = el.dataset.f; render.manterScroll = true; render(); },
+  impEscolher: (el) => { const i = Number(el.dataset.i), l = S.imp && S.imp.lin[i]; if (!l) return;
+    abrirEscolhaCategoria(l.desc + ' · ' + eurFmt.format(l.valor), l.cat ? l.cat + '|' + (l.sub || '') : '', (v) => aplicarCatImp(i, v)); },
+  impMais: () => { S.imp.mostrar = (S.imp.mostrar || 100) + 100; render.manterScroll = true; render(); },
+  impFiltro: (el) => { S.imp.filtro = el.dataset.f; S.imp.mostrar = 100; render.manterScroll = true; render(); },
   importarExtrato: () => importarExtrato(),
   abrirPendentes: () => abrirPendentes(),
   abrirEntrada: () => abrirEntrada().catch(erro),
@@ -4288,15 +4366,8 @@ const CHG = {
   },
   entCampo: (el) => { const d = S.entrada && S.entrada.docs[Number(el.dataset.i)]; if (!d) return; d.f[el.dataset.k] = el.value; if (el.dataset.k === 'cat') { render.manterScroll = true; render(); } },
   impInc: (el) => { const l = S.imp.lin[Number(el.dataset.i)]; l.incluir = el.checked; render.manterScroll = true; render(); },
-  impCat: (el) => {
-    const l = S.imp.lin[Number(el.dataset.i)], [c, s] = el.value.split('|');
-    l.cat = c || null; l.sub = s || null; l.origem = 'manual';
-    /* aplica aos outros movimentos iguais deste ficheiro que ainda não têm categoria */
-    let n = 0;
-    if (l.cat && l.chave) S.imp.lin.forEach(o => { if (o !== l && o.incluir && !o.cat && o.chave === l.chave) { o.cat = l.cat; o.sub = l.sub; o.origem = 'manual'; n++; } });
-    if (n) toast('Também aplicado a ' + n + (n === 1 ? ' movimento igual' : ' movimentos iguais'));
-    render.manterScroll = true; render();
-  },
+  impCat: (el) => aplicarCatImp(Number(el.dataset.i), el.value),
+
   impPago: (el) => { S.imp.pago = el.value; },
   autoPriv: (el) => { try { localStorage.setItem('dc_priv_auto', el.checked ? '1' : '0'); } catch (e) {} if (!el.checked) S.privado = false; render.manterScroll = true; render(); },
   perfilMembro: async (el) => {
