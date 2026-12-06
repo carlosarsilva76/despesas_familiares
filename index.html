@@ -248,7 +248,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.39';
+const VERSAO = 'v1.41';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -1508,10 +1508,10 @@ async function abrirEntrada() {
   const desde = new Date(); desde.setDate(desde.getDate() - 30);
   const [p, t] = await Promise.all([
     sb.from('documentos_entrada').select('*').eq('agregado_id', S.ag.id).eq('estado', 'por_confirmar').order('criado_em'),
-    sb.from('documentos_entrada').select('id, estado, emitente, valor, data, path, motivo, origem, tratado_em').eq('agregado_id', S.ag.id).neq('estado', 'por_confirmar').gte('criado_em', desde.toISOString()).order('criado_em', { ascending: false }).limit(60)
+    sb.from('documentos_entrada').select('id, estado, emitente, valor, data, path, motivo, origem, tratado_em, despesa_id').eq('agregado_id', S.ag.id).neq('estado', 'por_confirmar').gte('criado_em', desde.toISOString()).order('criado_em', { ascending: false }).limit(60)
   ]);
   if (p.error) { S.entrada = null; render(); return toast(/documentos_entrada|relation|schema cache/i.test(p.error.message || '') ? 'Falta correr o ficheiro sql/documentos_entrada.sql no Supabase.' : p.error.message); }
-  const docs = (p.data || []).map(d => ({ ...d, f: { valor: d.valor != null ? Number(d.valor).toFixed(2).replace('.', ',') : '', data: d.data || hoje(), desc: d.emitente || '', cat: '', nota: '' }, criar: null }));
+  const docs = (p.data || []).map(d => ({ ...d, f: { valor: d.valor != null ? Number(d.valor).toFixed(2).replace('.', ',') : '', data: d.data || hoje(), desc: d.emitente || '', cat: '', nota: '', metodo: ultimoMetodo() }, criar: null }));
   /* categoria usada antes na mesma loja e despesas que podem ser esta fatura */
   for (const d of docs) {
     if (d.nif_emitente) {
@@ -1552,6 +1552,9 @@ function vEntrada() {
           <input class="input" id="enN${i}" maxlength="40" autocomplete="off" enterkeyhint="done" placeholder="${d.criar === 'cat' ? 'Nome da nova categoria' : 'Nova subcategoria de ' + esc((catById(d.f.cat.split('|')[0]) || {}).nome || '')}" aria-label="${d.criar === 'cat' ? 'Nome da nova categoria' : 'Nome da nova subcategoria'}">
           <button class="btn" type="submit">Criar</button>
           <button class="link" type="button" data-act="entNovaFechar" data-i="${i}">Cancelar</button></form>` : ''}</div>
+      <div class="field"><label>Método de pagamento</label>
+        <div class="seg" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr))">${Object.keys(METODOS).map(k => `<button data-act="entMetodo" data-i="${i}" data-k="${k}" class="${d.f.metodo === k ? 'on' : ''}" aria-pressed="${d.f.metodo === k}" title="${METODOS[k]}">${ico(ICON_METODO[k], 17)}${k}</button>`).join('')}</div>
+        <div class="muted small">${d.f.metodo ? esc(METODOS[d.f.metodo]) : 'Opcional'}</div></div>
       <div class="field"><label for="enT${i}">Descrição</label><input class="input" id="enT${i}" maxlength="120" value="${esc(d.f.desc)}" data-chg="entCampo" data-i="${i}" data-k="desc"></div>
       <div class="field"><label for="enO${i}">Nota <span style="font-weight:400">(opcional)</span></label><textarea class="input" id="enO${i}" maxlength="300" rows="2" placeholder="ex.: dividir com a Teya, pedir reembolso" data-chg="entCampo" data-i="${i}" data-k="nota">${esc(d.f.nota)}</textarea></div>
       <div class="row" style="gap:10px;flex-wrap:wrap">
@@ -1565,7 +1568,7 @@ function vEntrada() {
     ${e.docs.length ? e.docs.map(cartao).join('') : `<div class="card empty">${ico('check', 28)}<b>Nada por confirmar</b><span class="muted">Quando chegar uma fatura que a app não consiga lançar sozinha, aparece aqui.</span></div>`}
     ${e.tratados.length ? `<details class="card"><summary><b>Tratadas nos últimos 30 dias</b> <span class="muted small">${e.tratados.length}</span></summary><div class="stack" style="gap:8px;margin-top:10px">
       ${e.tratados.map(t => `<div class="row between small" style="gap:8px"><span class="ellip">${esc(t.emitente || 'Documento')} · ${esc(t.data ? dataTxt(dataDe(t.data)) : '')}${t.valor ? ' · ' + eur(t.valor) : ''}<span class="muted"> · ${esc(EST[t.estado] || t.estado)}</span></span>
-        <button class="link small" data-act="entVerT" data-p="${esc(t.path)}">Ver</button></div>`).join('')}</div></details>` : ''}
+        <span class="row" style="gap:12px;flex:none">${t.despesa_id && t.estado !== 'ignorado' ? `<button class="link small" data-act="entEditar" data-id="${t.despesa_id}">Editar</button>` : ''}<button class="link small" data-act="entVerT" data-p="${esc(t.path)}">Ver</button></span></div>`).join('')}</div></details>` : ''}
   </div>`;
 }
 
@@ -1615,7 +1618,8 @@ async function entLancar(i) {
   if (!cat) return toast('Escolhe a categoria.');
   d.aGravar = true;
   const desp = { id: d.despesa_futura, agregado_id: S.ag.id, data: d.f.data, valor: Math.round(valor * 100) / 100, categoria_id: cat, subcategoria_id: sub || null,
-    descricao: String(d.f.desc || '').trim().slice(0, 120) || null, pago_por: S.user.id };
+    descricao: String(d.f.desc || '').trim().slice(0, 120) || null, pago_por: S.user.id, metodo: d.f.metodo || null };
+  if (d.f.metodo) { try { localStorage.setItem('dc_metodo', d.f.metodo); } catch (e) {} }
   if (d.nif_emitente) desp.nif_vendedor = d.nif_emitente;
   if (d.atcud) desp.atcud = d.atcud;
   const nota = String(d.f.nota || '').trim().slice(0, 300);
@@ -1634,9 +1638,9 @@ async function entJuntar(i, despesaId) {
   d.aGravar = true;
   const a = await sb.from('anexos').insert({ agregado_id: S.ag.id, despesa_id: despesaId, path: d.path, nome: d.ficheiro_nome, tipo: d.tipo, tamanho: d.tamanho });
   if (a.error && !/duplicate key/i.test(a.error.message || '')) { d.aGravar = false; return erro(a.error); }
-  if (d.nif_emitente || d.atcud) {   // a loja fica conhecida para as próximas faturas
-    const x = await sb.from('despesas').select('nif_vendedor, atcud').eq('id', despesaId).single();
-    const novo = {}; if (!x.error && x.data) { if (!x.data.nif_vendedor && d.nif_emitente) novo.nif_vendedor = d.nif_emitente; if (!x.data.atcud && d.atcud) novo.atcud = d.atcud; }
+  if (d.nif_emitente || d.atcud || d.f.metodo) {   // a loja fica conhecida (e o método, se a despesa não tiver) para as próximas faturas
+    const x = await sb.from('despesas').select('nif_vendedor, atcud, metodo').eq('id', despesaId).single();
+    const novo = {}; if (!x.error && x.data) { if (!x.data.nif_vendedor && d.nif_emitente) novo.nif_vendedor = d.nif_emitente; if (!x.data.atcud && d.atcud) novo.atcud = d.atcud; if (!x.data.metodo && d.f.metodo) novo.metodo = d.f.metodo; }
     if (Object.keys(novo).length) { const u = await sb.from('despesas').update(novo).eq('id', despesaId); if (u.error) console.warn(u.error); }
   }
   const nota = String(d.f.nota || '').trim();
@@ -1647,6 +1651,7 @@ async function entJuntar(i, despesaId) {
   }
   const m = await entMarcar(d, 'junto', despesaId);
   if (m.error) { d.aGravar = false; return erro(m.error); }
+  entTirar.juntoA = despesaId;
   entTirar(i, 'Fatura junta à despesa');
 }
 async function entIgnorar(i) {
@@ -1658,7 +1663,7 @@ async function entIgnorar(i) {
 }
 async function entTirar(i, msg) {
   const d = S.entrada.docs.splice(i, 1)[0];
-  if (d) S.entrada.tratados.unshift({ id: d.id, estado: msg === 'Despesa lançada' ? 'lancado' : msg === 'Fatura junta à despesa' ? 'junto' : 'ignorado', emitente: d.f.desc || d.emitente, valor: d.valor, data: d.data, path: d.path });
+  if (d) S.entrada.tratados.unshift({ id: d.id, despesa_id: msg === 'Despesa lançada' ? d.despesa_futura : msg === 'Fatura junta à despesa' ? entTirar.juntoA : null, estado: msg === 'Despesa lançada' ? 'lancado' : msg === 'Fatura junta à despesa' ? 'junto' : 'ignorado', emitente: d.f.desc || d.emitente, valor: d.valor, data: d.data, path: d.path });
   toast(msg);
   await Promise.all([carregarEntrada(), carregarMes()]);
   render.manterScroll = true; render();
@@ -4295,9 +4300,23 @@ const A = {
   abrirPendentes: () => abrirPendentes(),
   abrirEntrada: () => abrirEntrada().catch(erro),
   fecharEntrada: () => { S.entrada = null; S.tab = 'inicio'; render(); },
+  entMetodo: (el) => { const d = S.entrada && S.entrada.docs[Number(el.dataset.i)]; if (!d) return; d.f.metodo = d.f.metodo === el.dataset.k ? '' : el.dataset.k; render.manterScroll = true; render(); },
   entNova: (el) => { const d = S.entrada && S.entrada.docs[Number(el.dataset.i)]; if (!d) return; d.criar = el.dataset.k; render.manterScroll = true; render(); const n = document.getElementById('enN' + el.dataset.i); if (n) n.focus(); },
   entNovaFechar: (el) => { const d = S.entrada && S.entrada.docs[Number(el.dataset.i)]; if (!d) return; d.criar = null; render.manterScroll = true; render(); },
   entVer: (el) => { const d = S.entrada && S.entrada.docs[Number(el.dataset.i)]; if (d) abrirFicheiroPrivado(d.path, 'Não consegui abrir o documento'); },
+  entEditar: async (el) => {   // abre a despesa já lançada no formulário, indo ao mês dela
+    const r = await sb.from('despesas').select('id, data').eq('id', el.dataset.id).maybeSingle();
+    if (r.error) return erro(r.error);
+    if (!r.data) return toast('Essa despesa já não existe (foi apagada?)');
+    const [y, m] = r.data.data.split('-').map(Number);
+    S.mes = new Date(y, m - 1, 1); S.aberta = null;
+    await carregarMes();
+    const d = S.despesas.find(x => x.id === r.data.id);
+    if (!d) return toast('Não consegui abrir a despesa');
+    if (!podeEditar(d)) return toast('Só quem a registou (ou o administrador) a pode alterar');
+    S.entrada = null; libertarPend(); formDe(d); await carregarUrlsAnexos(d.id);
+    S.tab = 'nova'; render.reset = ['nova', 'm-nova']; render();
+  },
   entVerT: (el) => abrirFicheiroPrivado(el.dataset.p, 'Não consegui abrir o documento'),
   entLancar: (el) => { if (podeEscrever()) entLancar(Number(el.dataset.i)).catch(erro); },
   entJuntar: (el) => { if (podeEscrever()) entJuntar(Number(el.dataset.i), el.dataset.d).catch(erro); },
