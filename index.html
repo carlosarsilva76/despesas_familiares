@@ -248,7 +248,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.45';
+const VERSAO = 'v1.46';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -663,8 +663,9 @@ async function abrirAgregado(id) {
   await Promise.all([carregarBase(), carregarMes(), carregarCreditos(), carregarPendentes(), carregarSeguros(), carregarMensais(), carregarImoveis(), carregarEntrada()]);
   await carregarFotos();
   novoForm();
-  S.subsDesp = null; S.subsMarcas = {}; S.fat = null;
-  if (S.contrAba === 'faturacao' && S.ag.tipo !== 'empresa') S.contrAba = 'creditos';
+  S.subsDesp = null; S.subsMarcas = {}; S.fat = null; S.fs = null;
+  if ((S.contrAba === 'faturacao' || S.contrAba === 'faturas') && S.ag.tipo !== 'empresa') S.contrAba = 'creditos';
+  if (S.contrAba === 'faturas') carregarFaturasEnv().then(() => { if (S.ag && S.ag.id === id) { render.manterScroll = true; render(); } }).catch(e => console.warn(e));
   render();
   if (S.contrAba === 'faturacao') carregarFaturacao().then(() => { if (S.ag && S.ag.id === id) { render.manterScroll = true; render(); } });
   carregarSubscricoes().then(() => { if (S.ag && S.ag.id === id) { render.manterScroll = true; render(); } }).catch(e => console.warn(e));
@@ -681,6 +682,7 @@ async function atualizarDados() {
     await carregarFotos();
     if (S.ag && S.ag.id === id) { S.subsDesp = null; await carregarSubscricoes().catch(e => console.warn(e)); }
     if (S.ag && S.ag.id === id && S.fat) await carregarFaturacao();
+    if (S.ag && S.ag.id === id && S.fs && S.fs.lista) { S.fs.prep = null; await carregarFaturasEnv().catch(e => console.warn(e)); }
     toast('Dados atualizados');
   } finally {
     S.aAtualizar = false;
@@ -2059,7 +2061,8 @@ function abasContratos() {
     <button data-act="contrAba" data-a="seguros" class="${a === 'seguros' ? 'on' : ''}" role="tab" aria-selected="${a === 'seguros'}">${ico('shield', 17)}Seguros${nAl ? `<span class="bolinha">${nAl}</span>` : ''}</button>
     <button data-act="contrAba" data-a="imoveis" class="${a === 'imoveis' ? 'on' : ''}" role="tab" aria-selected="${a === 'imoveis'}">${ico('key', 17)}Imóveis${nIm ? `<span class="bolinha">${nIm}</span>` : ''}</button>
     <button data-act="contrAba" data-a="subscricoes" class="${a === 'subscricoes' ? 'on' : ''}" role="tab" aria-selected="${a === 'subscricoes'}">${ico('repeat', 17)}Subscrições${nSu ? `<span class="bolinha">${nSu}</span>` : ''}</button>${eEmpresa() ? `
-    <button data-act="contrAba" data-a="faturacao" class="${a === 'faturacao' ? 'on' : ''}" role="tab" aria-selected="${a === 'faturacao'}">${ico('receipt', 17)}Faturação${nFat ? `<span class="bolinha">${nFat}</span>` : ''}</button>` : ''}</div>`;
+    <button data-act="contrAba" data-a="faturacao" class="${a === 'faturacao' ? 'on' : ''}" role="tab" aria-selected="${a === 'faturacao'}">${ico('receipt', 17)}Faturação${nFat ? `<span class="bolinha">${nFat}</span>` : ''}</button>
+    <button data-act="contrAba" data-a="faturas" class="${a === 'faturas' ? 'on' : ''}" role="tab" aria-selected="${a === 'faturas'}">${ico('mail', 17)}Faturas</button>` : ''}</div>`;
 }
 
 function vSeguros(desk) {
@@ -3522,6 +3525,183 @@ function vFaturacaoLado() {
     </div>`;
 }
 
+/* =====================================================================
+   FATURAS PARA A CONTABILIDADE (empresa) — v1.46
+   Lista as faturas anexadas às despesas do mês; escolhes e partilhas
+   (Mail, WhatsApp…) e ficam marcadas como enviadas.
+   ===================================================================== */
+function fsEstado() {
+  if (!S.fs) { const h = new Date(); S.fs = { mes: new Date(h.getFullYear(), h.getMonth() - (h.getDate() <= 15 ? 1 : 0), 1), lista: null, semAnexo: [], env: {}, sel: new Set(), filtro: 'falta', prep: null, aMarcar: null, semTabela: false, ocupado: false }; }
+  return S.fs;
+}
+function fsNome(x) {
+  const c = catById(x.d.categoria_id), s = x.d.subcategoria_id ? subById(x.d.subcategoria_id) : null;
+  return String(x.d.descricao || (s && s.nome) || (c && c.nome) || 'Despesa').trim();
+}
+function fsFicheiro(x, usados) {
+  const ext = x.a.tipo === 'application/pdf' ? 'pdf' : /png/.test(x.a.tipo || '') ? 'png' : 'jpg';
+  const base = (x.d.data + ' ' + fsNome(x) + ' ' + Number(x.d.valor).toFixed(2).replace('.', ',') + 'EUR')
+    .replace(/[\\/:*?"<>|#%&{}$!'@+`=]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90);
+  let n = base + '.' + ext, k = 2;
+  while (usados.has(n.toLowerCase())) n = base + ' (' + (k++) + ').' + ext;
+  usados.add(n.toLowerCase()); return n;
+}
+async function carregarFaturasEnv() {
+  const F = fsEstado(), ag = S.ag.id, m = F.mes;
+  const de = m.getFullYear() + '-' + pad(m.getMonth() + 1) + '-01', f = new Date(m.getFullYear(), m.getMonth() + 1, 1);
+  const ate = f.getFullYear() + '-' + pad(f.getMonth() + 1) + '-01';
+  F.ocupado = true;
+  try {
+    const r = await sb.from('despesas').select('*').eq('agregado_id', ag).gte('data', de).lt('data', ate).order('data').order('criado_em');
+    if (r.error) throw r.error;
+    const desp = r.data || [], ids = desp.map(d => d.id), porId = {}, an = [];
+    desp.forEach(d => { porId[d.id] = d; });
+    for (let i = 0; i < ids.length; i += 150) {
+      const a = await sb.from('anexos').select('*').in('despesa_id', ids.slice(i, i + 150)).order('criado_em');
+      if (a.error) throw a.error;
+      an.push(...(a.data || []));
+    }
+    const env = {}; let semTabela = false;
+    for (let i = 0; i < an.length; i += 150) {
+      const e = await sb.from('faturas_enviadas').select('anexo_id, enviado_em').in('anexo_id', an.slice(i, i + 150).map(a => a.id));
+      if (e.error) { if (/faturas_enviadas|relation|schema cache|does not exist/i.test(e.error.message || '')) { semTabela = true; break; } throw e.error; }
+      (e.data || []).forEach(x => { env[x.anexo_id] = x.enviado_em; });
+    }
+    if (!S.ag || ag !== S.ag.id || m !== F.mes) return;
+    const comAnexo = new Set(an.map(a => a.despesa_id));
+    F.lista = an.map(a => ({ a, d: porId[a.despesa_id] })).filter(x => x.d).sort((x, y) => x.d.data < y.d.data ? -1 : x.d.data > y.d.data ? 1 : 0);
+    F.semAnexo = desp.filter(d => !comAnexo.has(d.id));
+    F.env = env; F.semTabela = semTabela;
+    const existe = new Set(an.map(a => a.id));
+    F.sel = new Set([...F.sel].filter(id => existe.has(id)));
+  } finally { F.ocupado = false; }
+}
+function fsVisiveis() { const F = fsEstado(); return (F.lista || []).filter(x => F.filtro === 'todas' || !F.env[x.a.id]); }
+function fsRecarregar() {
+  const F = fsEstado(); F.lista = null; F.prep = null; F.aMarcar = null;
+  render.manterScroll = true; render();
+  carregarFaturasEnv().then(() => { if (S.contrAba === 'faturas') { render.manterScroll = true; render(); } }).catch(erro);
+}
+
+function fsAcoes() {
+  const F = fsEstado(), n = F.sel.size;
+  if (F.aMarcar) return `<div class="card stack" style="gap:10px;border:1px solid var(--accent)">
+    <b>Enviaste ${F.aMarcar.length === 1 ? 'a fatura' : 'as ' + F.aMarcar.length + ' faturas'}?</b>
+    <span class="muted small">Marca-as como enviadas para deixarem de aparecer em «Por enviar».</span>
+    <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn" data-act="fsMarcar">${ico('check', 18)} Marcar como enviadas</button><button class="btn ghost" data-act="fsNaoMarcar">Ainda não</button></div></div>`;
+  if (!n) return `<div class="card muted small">Escolhe as faturas a enviar (ou «Escolher todas») e depois carrega em Preparar para enviar.</div>`;
+  const tot = (F.lista || []).filter(x => F.sel.has(x.a.id)).reduce((s, x) => s + Number(x.d.valor), 0);
+  return `<div class="card stack" style="gap:10px">
+    <div class="row between"><b>${n} escolhida${n === 1 ? '' : 's'}</b><b>${eur(tot)}</b></div>
+    ${F.prep ? `<button class="btn" data-act="fsPartilhar">${ico('mail', 18)} Partilhar ${n} fatura${n === 1 ? '' : 's'}</button>
+      <span class="muted small">Abre a folha de partilha: escolhe o Mail (ou WhatsApp) e o endereço da contabilidade.${F.prep.csv ? ' Vai também um resumo para Excel (CSV).' : ''}</span>`
+      : `<button class="btn" data-act="fsPreparar" ${F.ocupado ? 'disabled' : ''}>${F.ocupado ? '<span class="spin" aria-hidden="true"></span> A preparar…' : ico('download', 18) + ' Preparar para enviar'}</button>`}
+    <button class="link small" data-act="fsLimpar">Limpar escolha</button></div>`;
+}
+
+function vFaturas(desk) {
+  const F = fsEstado();
+  const topo = `<div class="row between"><div><div class="muted">${esc(S.ag.nome)}</div><h1>Contratos</h1></div></div>${abasContratos()}`;
+  const cab = `<div class="row between">
+    <button class="iconbtn" data-act="fsMes" data-d="-1" aria-label="Mês anterior">${ICON.esq}</button>
+    <div style="text-align:center"><div class="muted">Faturas para a contabilidade</div><div class="h1">${esc(mesLabel(F.mes))}</div></div>
+    <button class="iconbtn" data-act="fsMes" data-d="1" aria-label="Mês seguinte">${ICON.dir}</button></div>`;
+  if (!F.lista) return `<div class="stack">${topo}${cab}<div class="card row" style="gap:12px"><span class="spin" aria-hidden="true"></span><span>A juntar as faturas…</span></div></div>`;
+  const vis = fsVisiveis(), nEnv = F.lista.filter(x => F.env[x.a.id]).length, nFalta = F.lista.length - nEnv;
+  const filtro = `<div class="seg" role="tablist">
+    <button data-act="fsFiltro" data-f="falta" class="${F.filtro === 'falta' ? 'on' : ''}" role="tab" aria-selected="${F.filtro === 'falta'}">Por enviar · ${nFalta}</button>
+    <button data-act="fsFiltro" data-f="todas" class="${F.filtro === 'todas' ? 'on' : ''}" role="tab" aria-selected="${F.filtro === 'todas'}">Todas · ${F.lista.length}</button></div>`;
+  const aviso = F.semTabela ? `<div class="card small">${ico('alert', 16)} ${isAdmin() ? 'Para a app guardar quais já enviaste, corre uma vez o sql/faturas_enviadas.sql no Supabase. Partilhar já funciona.' : 'Falta o administrador correr o sql/faturas_enviadas.sql (para guardar as enviadas).'}</div>` : '';
+  const linhas = vis.map(x => {
+    const id = x.a.id, e = F.env[id], pdf = x.a.tipo === 'application/pdf';
+    return `<div class="card row" style="gap:12px;padding:12px 14px">
+      <input type="checkbox" data-chg="fsSel" data-id="${id}" ${F.sel.has(id) ? 'checked' : ''} aria-label="Escolher ${esc(fsNome(x))}" style="width:24px;height:24px;flex:none;accent-color:var(--accent)">
+      <span class="grow" style="min-width:0;display:flex;flex-direction:column;gap:2px">
+        <b class="ellip">${esc(fsNome(x))}</b>
+        <span class="muted small">${esc(dataCurta(x.d.data))} · ${pdf ? 'PDF' : 'Foto'}${x.d.nif_vendedor ? ' · NIF ' + esc(x.d.nif_vendedor) : ''}${e ? ` · <span style="color:var(--accent)">enviada ${esc(dataCurta(e.slice(0, 10)))}</span>` : ''}</span>
+        <span class="row" style="gap:14px"><button class="link small" data-act="entVerT" data-p="${esc(x.a.path)}">Ver</button>${podeEscrever() ? `<button class="link small" data-act="entEditar" data-id="${x.d.id}">Editar</button>` : ''}${e && podeEscrever() && !F.semTabela ? `<button class="link small" data-act="fsDesmarcar" data-id="${id}">Voltar a por enviar</button>` : ''}</span>
+      </span>
+      <b style="white-space:nowrap">${eur(x.d.valor)}</b></div>`;
+  }).join('');
+  const vazio = !F.lista.length ? `<div class="card empty">${ico('receipt', 28)}<b>Sem faturas anexadas neste mês</b><span class="muted">As faturas que chegam por email ou fotografadas aparecem aqui depois de lançadas.</span></div>`
+    : !vis.length ? `<div class="card row" style="gap:10px">${ico('check', 20)}<span>Todas as faturas deste mês já foram enviadas.</span></div>` : '';
+  const sem = F.semAnexo.length ? `<details class="card"><summary><b>Despesas sem fatura anexada</b> <span class="muted small">${F.semAnexo.length}</span></summary>
+    <div class="stack" style="margin-top:10px;gap:6px">${F.semAnexo.map(d => `<div class="row between" style="gap:8px"><span class="ellip">${esc(dataCurta(d.data))} · ${esc(fsNome({ d }))}</span><span class="row" style="gap:10px;flex:none"><b>${eur(d.valor)}</b>${podeEscrever() ? `<button class="link small" data-act="entEditar" data-id="${d.id}">Anexar</button>` : ''}</span></div>`).join('')}</div></details>` : '';
+  const todasSel = vis.length && vis.every(x => F.sel.has(x.a.id));
+  return `<div class="stack">${topo}${cab}${aviso}${filtro}
+    ${vis.length ? `<div class="row between"><button class="link small" data-act="fsTodas">${todasSel ? 'Tirar todas' : `Escolher todas (${vis.length})`}</button>${F.sel.size ? `<span class="muted small">${F.sel.size} escolhida${F.sel.size === 1 ? '' : 's'}</span>` : ''}</div>` : ''}
+    ${desk ? '' : fsAcoes()}${vazio}${linhas}${sem}</div>`;
+}
+
+function vFaturasLado() {
+  return `<div class="col-titulo">${ico('mail', 16)}Enviar à contabilidade</div>${fsAcoes()}
+    <div class="card stack" style="gap:10px"><b>Como funciona</b>
+      <span class="muted">Aqui estão as faturas (PDF ou fotografia) anexadas às despesas da empresa, mês a mês, venham do email ou da câmara.</span>
+      <span class="muted">Escolhe as que queres, carrega em <b>Preparar para enviar</b> e depois em <b>Partilhar</b>. No iPhone e no Mac abre a folha de partilha (Mail, WhatsApp…); noutros browsers os ficheiros são descarregados.</span>
+      <span class="muted">Depois de enviares, marca-as como enviadas: deixam de aparecer em «Por enviar».</span>
+      <span class="muted">As faturas que chegam por email só aparecem aqui depois de confirmadas em «Faturas recebidas».</span></div>`;
+}
+
+async function fsPreparar() {
+  const F = fsEstado(), q = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const sel = (F.lista || []).filter(x => F.sel.has(x.a.id));
+  if (!sel.length || F.ocupado) return;
+  F.ocupado = true; render.manterScroll = true; render();
+  try {
+    const usados = new Set(), files = [], linhas = [['Data', 'Descrição', 'NIF fornecedor', 'Categoria', 'Valor', 'Ficheiro'].map(q).join(';')];
+    for (const x of sel) {
+      const r = await sb.storage.from(BUCKET_FAT).download(x.a.path);
+      if (r.error || !r.data) throw new Error('Não consegui descarregar a fatura de ' + fsNome(x));
+      const nome = fsFicheiro(x, usados);
+      files.push(new File([r.data], nome, { type: x.a.tipo || r.data.type || 'application/octet-stream' }));
+      const c = catById(x.d.categoria_id), s = x.d.subcategoria_id ? subById(x.d.subcategoria_id) : null;
+      linhas.push([x.d.data, fsNome(x), x.d.nif_vendedor || '', (c ? c.nome : '') + (s ? ' › ' + s.nome : ''), Number(x.d.valor).toFixed(2).replace('.', ','), nome].map(q).join(';'));
+    }
+    const ym = F.mes.getFullYear() + '-' + pad(F.mes.getMonth() + 1);
+    const csv = new File(['﻿' + linhas.join('\r\n') + '\r\n'], 'Resumo faturas ' + ym + '.csv', { type: 'text/csv' });
+    let todos = files.concat(csv), comCsv = true;
+    if (navigator.canShare && !navigator.canShare({ files: todos }) && navigator.canShare({ files })) { todos = files; comCsv = false; }
+    F.prep = { files: todos, csv: comCsv, ids: sel.map(x => x.a.id) };
+  } finally { F.ocupado = false; render.manterScroll = true; render(); }
+}
+
+async function fsPartilhar() {
+  const F = fsEstado(), p = F.prep; if (!p) return;
+  const titulo = 'Faturas ' + S.ag.nome + ' — ' + mesLabel(F.mes);
+  if (navigator.canShare && navigator.share && navigator.canShare({ files: p.files })) {
+    try { await navigator.share({ files: p.files, title: titulo }); }
+    catch (e) { if (e && e.name === 'AbortError') return; throw e; }
+  } else {
+    for (const f of p.files) {   // sem folha de partilha: descarrega os ficheiros
+      const u = URL.createObjectURL(f), a = document.createElement('a');
+      a.href = u; a.download = f.name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(u), 60000);
+      await new Promise(r => setTimeout(r, 400));
+    }
+    toast('Ficheiros descarregados: junta-os ao email da contabilidade');
+  }
+  F.aMarcar = p.ids; F.prep = null; render.manterScroll = true; render();
+}
+
+async function fsMarcar() {
+  const F = fsEstado(), ids = F.aMarcar || [];
+  if (!ids.length) return;
+  if (F.semTabela) { F.aMarcar = null; F.sel.clear(); render.manterScroll = true; render(); return toast('Corre o sql/faturas_enviadas.sql para a app guardar as enviadas'); }
+  const agora = new Date().toISOString();
+  const r = await sb.from('faturas_enviadas').upsert(ids.map(id => ({ agregado_id: S.ag.id, anexo_id: id, enviado_em: agora })), { onConflict: 'anexo_id', ignoreDuplicates: true });
+  if (r.error) return erro(r.error);
+  ids.forEach(id => { if (!F.env[id]) F.env[id] = agora; F.sel.delete(id); });
+  F.aMarcar = null; toast(ids.length + (ids.length === 1 ? ' marcada como enviada' : ' marcadas como enviadas'));
+  render.manterScroll = true; render();
+}
+
+async function fsDesmarcar(id) {
+  const F = fsEstado();
+  const r = await sb.from('faturas_enviadas').delete().eq('anexo_id', id).eq('agregado_id', S.ag.id);
+  if (r.error) return erro(r.error);
+  delete F.env[id]; toast('Voltou a «Por enviar»'); render.manterScroll = true; render();
+}
+
 async function alterarRecebimento(id, valores) {
   if (!podeEscrever()) return;
   const r = await sb.from('recebimentos').update(valores).eq('id', id).eq('agregado_id', S.ag.id);
@@ -3831,7 +4011,7 @@ function render() {
   const reset = render.reset || [];
   render.manterScroll = false; render.reset = [];
   if (S.tab === 'nova' && !podeEscrever()) S.tab = 'inicio';
-  if (S.contrAba === 'faturacao' && !eEmpresa()) S.contrAba = 'creditos';
+  if ((S.contrAba === 'faturacao' || S.contrAba === 'faturas') && !eEmpresa()) S.contrAba = 'creditos';
   appEl.className = (desk ? 'app desk-app' : 'app') + (S.privado ? ' priv' : '');
 
   if (desk) {
@@ -3848,8 +4028,8 @@ function render() {
     let corpo;
     if (emCred) {
       corpo = `<div class="cols c2">
-        <section class="col" data-scroll="creditos">${S.contrAba === 'seguros' ? vSeguros(true) : S.contrAba === 'faturacao' ? vFaturacao(true) : S.contrAba === 'imoveis' ? vImoveis(true) : S.contrAba === 'subscricoes' ? vSubscricoes(true) : vCreditos(true)}</section>
-        <section class="col meio" data-scroll="credform">${S.contrAba === 'seguros' ? vSeguroLado() : S.contrAba === 'faturacao' ? vFaturacaoLado() : S.contrAba === 'imoveis' ? vImovelLado() : S.contrAba === 'subscricoes' ? vSubscricaoLado() : vCreditoLado()}</section>
+        <section class="col" data-scroll="creditos">${S.contrAba === 'seguros' ? vSeguros(true) : S.contrAba === 'faturacao' ? vFaturacao(true) : S.contrAba === 'faturas' ? vFaturas(true) : S.contrAba === 'imoveis' ? vImoveis(true) : S.contrAba === 'subscricoes' ? vSubscricoes(true) : vCreditos(true)}</section>
+        <section class="col meio" data-scroll="credform">${S.contrAba === 'seguros' ? vSeguroLado() : S.contrAba === 'faturacao' ? vFaturacaoLado() : S.contrAba === 'faturas' ? vFaturasLado() : S.contrAba === 'imoveis' ? vImovelLado() : S.contrAba === 'subscricoes' ? vSubscricaoLado() : vCreditoLado()}</section>
       </div>`;
     } else if (!emCasa) {
       corpo = `<div class="cols c3">
@@ -3867,7 +4047,7 @@ function render() {
   } else {
     const tabs = [['inicio', 'Início'], ['nova', S.editId ? 'Editar' : 'Nova'], ['relatorio', 'Relatório'], ['creditos', 'Contratos'], ['casa', eEmpresa() ? 'Empresa' : 'Casa']]
       .filter(t => t[0] !== 'nova' || podeEscrever());
-    const corpo = { inicio: vInicio, nova: vNova, relatorio: vRelatorio, creditos: () => (S.contrAba === 'seguros' ? vSeguros(false) : S.contrAba === 'faturacao' ? vFaturacao(false) : S.contrAba === 'imoveis' ? vImoveis(false) : S.contrAba === 'subscricoes' ? vSubscricoes(false) : vCreditos(false)), casa: vCasa }[S.tab]();
+    const corpo = { inicio: vInicio, nova: vNova, relatorio: vRelatorio, creditos: () => (S.contrAba === 'seguros' ? vSeguros(false) : S.contrAba === 'faturacao' ? vFaturacao(false) : S.contrAba === 'faturas' ? vFaturas(false) : S.contrAba === 'imoveis' ? vImoveis(false) : S.contrAba === 'subscricoes' ? vSubscricoes(false) : vCreditos(false)), casa: vCasa }[S.tab]();
     appEl.innerHTML = `
       <main class="content" id="content" data-scroll="m-${S.tab}"><div class="barra-olho">${seletorEspacos(false)}${atualizarBtn('topo')}${olhoBtn('topo')}</div>${corpo}</main>
       <nav class="tabs">${tabs.map(t => `<button data-act="tab" data-t="${t[0]}" class="${S.tab === t[0] ? 'on' : ''} ${t[0] === 'nova' && S.tab !== 'nova' ? 'plus' : ''}" aria-label="${t[1]}"><span class="ic">${ICON[t[0]]}</span><span>${t[1]}</span></button>`).join('')}</nav>`;
@@ -4449,8 +4629,18 @@ const A = {
     S.mensais = S.mensais.filter(x => x !== m); render.manterScroll = true; render();
   },
   contrAba: (el) => { S.contrAba = el.dataset.a; render.reset = ['creditos', 'credform', 'm-creditos']; render();
+    if (el.dataset.a === 'faturas') fsRecarregar();
     if (el.dataset.a === 'faturacao' && !S.fat) carregarFaturacao().then(() => { if (S.contrAba === 'faturacao') { render.manterScroll = true; render(); } });
     if (el.dataset.a === 'subscricoes') carregarSubscricoes().then(() => { if (S.contrAba === 'subscricoes') { render.manterScroll = true; render(); } }).catch(e => console.warn(e)); },
+  fsMes: (el) => { const F = fsEstado(); F.mes = new Date(F.mes.getFullYear(), F.mes.getMonth() + Number(el.dataset.d), 1); F.sel.clear(); render.reset = ['creditos', 'm-creditos']; fsRecarregar(); },
+  fsFiltro: (el) => { const F = fsEstado(); F.filtro = el.dataset.f; F.sel = new Set([...F.sel].filter(id => fsVisiveis().some(x => x.a.id === id))); F.prep = null; render.manterScroll = true; render(); },
+  fsTodas: () => { const F = fsEstado(), vis = fsVisiveis(); if (vis.length && vis.every(x => F.sel.has(x.a.id))) vis.forEach(x => F.sel.delete(x.a.id)); else vis.forEach(x => F.sel.add(x.a.id)); F.prep = null; F.aMarcar = null; render.manterScroll = true; render(); },
+  fsLimpar: () => { const F = fsEstado(); F.sel.clear(); F.prep = null; render.manterScroll = true; render(); },
+  fsPreparar: () => { fsPreparar().catch(erro); },
+  fsPartilhar: () => { fsPartilhar().catch(erro); },
+  fsMarcar: () => { fsMarcar().catch(erro); },
+  fsNaoMarcar: () => { const F = fsEstado(); F.aMarcar = null; render.manterScroll = true; render(); },
+  fsDesmarcar: (el) => { if (podeEscrever()) fsDesmarcar(el.dataset.id).catch(erro); },
   irSubscricoes: () => { S.tab = 'creditos'; S.contrAba = 'subscricoes'; render.reset = ['creditos', 'm-creditos']; render(); },
   recIgnorar: (el) => alterarRecebimento(el.dataset.id, { estado: 'ignorado', documento: null }),
   recRepor: (el) => alterarRecebimento(el.dataset.id, { estado: 'auto', documento: null }),
@@ -4691,6 +4881,7 @@ const A = {
 const CHG = {
   recLigar: (el) => { if (el.value) alterarRecebimento(el.dataset.id, { estado: 'ligado', documento: el.value }); },
   repetir: (el) => { if (S.form) S.form.repetir = el.checked; },
+  fsSel: (el) => { const F = fsEstado(); if (el.checked) F.sel.add(el.dataset.id); else F.sel.delete(el.dataset.id); F.prep = null; F.aMarcar = null; render.manterScroll = true; render(); },
   impCol: async (el) => {
     const im = S.imp; im.col = im.col || { linha: -1, data: -1, desc: -1, deb: -1, cred: -1, mont: -1, dc: -1 };
     im.col[el.dataset.k] = Number(el.value); im.col.adivinhado = false;
