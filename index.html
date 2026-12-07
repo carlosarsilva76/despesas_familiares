@@ -248,7 +248,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.47';
+const VERSAO = 'v1.48';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -2277,6 +2277,7 @@ async function carregarImoveis() {
   S.imoErro = null; S.imoveis = data || [];
   S.temColRecibo = S.imoveis.some(i => 'recibo_proprio' in i);
   S.temColRent = S.imoveis.some(i => 'valor_compra' in i);
+  S.temColImiNome = S.imoveis.some(i => 'imi_nome' in i);
   if (S.temColRent) await carregarMercado(S.imoveis.map(i => i.municipio)).catch(e => console.warn(e));
   const d = await sb.from('imovel_documentos').select('*').eq('agregado_id', S.ag.id).order('data', { ascending: false, nullsFirst: false }).order('criado_em', { ascending: false });
   if (d.error) { S.imoDocs = []; S.docsErro = /imovel_documentos|relation|schema cache|does not exist/i.test(d.error.message || '') ? 'tabela' : (d.error.message || 'erro'); }
@@ -2484,13 +2485,26 @@ function mesesImiTxt(ps) { const m = ps.map(p => MESES_LONGOS[p[0]]); return m.l
 /* titulares: cada um recebe a sua nota de cobrança (metade do IMI de cada imóvel que têm em conjunto).
    Em branco: dois titulares no espaço pessoal, um na empresa. */
 function titularesImi(i) { const t = Number(i.imi_titulares); return t === 1 || t === 2 ? t : (eEmpresa() ? 1 : 2); }
+/* nomes de quem recebe notas de cobrança: membros do espaço e nomes escritos nos imóveis */
+function nomesTitularesImi() {
+  const out = [], junta = (n) => { n = String(n || '').trim(); if (n && !out.some(u => norm(u) === norm(n))) out.push(n); };
+  (S.membros || []).forEach(m => junta(m.nome)); (S.imoveis || []).forEach(i => junta(i.imi_nome));
+  return out;
+}
+/* em que nota(s) entra o IMI de um imóvel: [[nome, valor]] */
+function notasDoImovel(i, v) {
+  const nomes = nomesTitularesImi(), a = nomes[0] || '1.º titular', b = nomes[1] || '2.º titular';
+  if (titularesImi(i) === 2) { const h = Math.round(v * 50) / 100; return [[a, h], [b, Math.round((v - h) * 100) / 100]]; }
+  return [[String(i.imi_nome || '').trim() || a, v]];
+}
 /* plano do ano: as prestações contam-se pelo total de cada nota de cobrança */
 function planoImi() {
   const h = hoje0(), ano = h.getFullYear() + (h.getMonth() === 11 ? 1 : 0), r2 = (v) => Math.round(v * 100) / 100;
   const lista = (S.imoveis || []).map(i => ({ i, v: imiAnual(i), t: titularesImi(i) })).filter(x => x.v > 0);
   const total = r2(lista.reduce((s, x) => s + x.v, 0));
-  const a = r2(lista.reduce((s, x) => s + (x.t === 2 ? x.v / 2 : x.v), 0)), b = r2(lista.reduce((s, x) => s + (x.t === 2 ? x.v / 2 : 0), 0));
-  const notas = [a, b].filter(v => v > 0).map(t => ({ total: t, prest: prestacoesImi(t) }));
+  const porNome = {};
+  lista.forEach(x => notasDoImovel(x.i, x.v).forEach(([n, val]) => { const k = norm(n); (porNome[k] = porNome[k] || { nome: n, total: 0 }).total += val; }));
+  const notas = Object.values(porNome).map(n => ({ nome: n.nome, total: r2(n.total) })).filter(n => n.total > 0).map(n => ({ ...n, prest: prestacoesImi(n.total) }));
   const meses = {};
   notas.forEach((n, k) => n.prest.forEach((p, j) => { (meses[p[0]] = meses[p[0]] || []).push({ nota: k, valor: p[1], ordem: j + 1, de: n.prest.length }); }));
   const pagamentos = Object.keys(meses).map(Number).sort((x, y) => x - y).map(m => ({ mes: m, partes: meses[m], valor: r2(meses[m].reduce((s, p) => s + p.valor, 0)) }));
@@ -2502,7 +2516,7 @@ function planoImi() {
 function partesImiTxt(pg, notas) {
   if (notas.length < 2) return pg.partes[0].de > 1 ? pg.partes[0].ordem + '.ª prestação' : 'pagamento único';
   if (pg.partes.length === 2 && Math.abs(pg.partes[0].valor - pg.partes[1].valor) < 0.01) return eur(pg.partes[0].valor) + ' em cada NIF';
-  return pg.partes.map(p => (p.nota === 0 ? '1.º titular ' : '2.º titular ') + eur(p.valor)).join(' · ');
+  return pg.partes.map(p => esc(notas[p.nota].nome) + ' ' + eur(p.valor)).join(' · ');
 }
 function alertasImi() {
   const p = planoImi(), out = [], h = hoje0(), y = p.ano;
@@ -2536,11 +2550,10 @@ function vImiResumo() {
   const p = planoImi(); if (!(p.total > 0) && !(p.aimi > 0)) return '';
   const linha = (m, v, t) => { const fim = new Date(p.ano, m + 1, 0), n = diasAte(fim);
     return `<div class="row between small" style="align-items:flex-start"><span>${MESES_LONGOS[m][0].toUpperCase() + MESES_LONGOS[m].slice(1)} <span class="muted">· ${t}</span></span><span class="${n >= 0 && n <= 30 ? 'aviso-txt' : n < 0 ? 'muted' : ''}" style="white-space:nowrap">${eur(v)}${n < 0 ? ' · já passou' : ''}</span></div>`; };
-  const iguais = p.notas.length === 2 && Math.abs(p.notas[0].total - p.notas[1].total) < 0.01;
   return `<div class="card stack" style="gap:8px"><b class="row" style="gap:8px">${ico('bank', 18)}IMI de ${p.ano - 1} (paga-se em ${p.ano})</b>
     ${p.pagamentos.map(pg => linha(pg.mes, pg.valor, partesImiTxt(pg, p.notas))).join('')}
     ${p.aimi > 0 ? linha(8, p.aimi, 'AIMI da empresa') : ''}
-    ${p.notas.length === 2 ? `<span class="muted small">Duas notas de cobrança, uma por NIF${iguais ? ': ' + eur(p.notas[0].total) + ' cada' : ': ' + eur(p.notas[0].total) + ' e ' + eur(p.notas[1].total)}. As prestações contam o total de cada nota.</span>` : ''}
+    ${p.notas.length >= 2 ? `<span class="muted small">Notas de cobrança, uma por NIF: ${p.notas.map(n => esc(n.nome) + ' ' + eur(n.total)).join(' · ')}. As prestações contam o total de cada nota.</span>` : ''}
     <div class="muted small">${p.lista.map(x => esc(x.i.nome) + ' ' + eur(x.v)).join(' · ')}${p.semDados.length ? ` · sem IMI indicado: ${p.semDados.map(i => esc(i.nome)).join(', ')}` : ''}</div>
     <span class="muted small">Estimativa: VPT × taxa do município${p.lista.some(x => x.i.imi_hpp) ? ', menos o IMI Familiar' : ''}. O valor certo vem nas notas de cobrança (abril).</span>
     <button class="link" style="align-self:flex-start" data-act="calendarioImi">${ico('calendar', 15)} Lembretes no calendário</button></div>`;
@@ -3027,7 +3040,7 @@ function cartaoImovel(i) {
        k.c ? ico('bank', 14) + ' Crédito ' + esc(k.c.nome) + ' · em dívida ' + eur(estadoCredito(k.c).divida) : '',
        i.inicio ? ico('calendar', 14) + ' Contrato desde ' + esc(dataTxt(dataDe(i.inicio))) + (i.renovacao_auto !== false ? ' · renova por ' + mesesRenovacao(i) + ' meses' + (t.renovacoes ? ' (já renovou ' + t.renovacoes + (t.renovacoes === 1 ? ' vez)' : ' vezes)') : '') : ' · sem renovação automática') : '',
        i.atualiza_renda !== false && atu ? ico('chart', 14) + ' Próxima atualização da renda: ' + esc(dataTxt(atu)) : '',
-       Number(i.vpt) > 0 || i.artigo_matricial ? ico('bank', 14) + ' ' + [i.artigo_matricial ? 'Artigo ' + esc(i.artigo_matricial) : '', i.municipio ? esc(i.municipio) : '', Number(i.vpt) > 0 ? 'VPT ' + eur(i.vpt) + (i.vpt_ano ? ' (' + Number(i.vpt_ano) + ')' : '') : '', taxaImi(i) != null && !i.imi_fixo ? 'taxa ' + numTxt(taxaImi(i)) + '%' : '', i.imi_fixo ? 'valor da nota de cobrança' : '', imiV > 0 ? (titularesImi(i) === 2 ? 'dois titulares (' + eur(imiV / 2) + ' cada)' : 'um titular') : '', imiV > 0 && imiP.length ? 'paga-se em ' + mesesImiTxt(imiP) : ''].filter(Boolean).join(' · ') : '',
+       Number(i.vpt) > 0 || i.artigo_matricial ? ico('bank', 14) + ' ' + [i.artigo_matricial ? 'Artigo ' + esc(i.artigo_matricial) : '', i.municipio ? esc(i.municipio) : '', Number(i.vpt) > 0 ? 'VPT ' + eur(i.vpt) + (i.vpt_ano ? ' (' + Number(i.vpt_ano) + ')' : '') : '', taxaImi(i) != null && !i.imi_fixo ? 'taxa ' + numTxt(taxaImi(i)) + '%' : '', i.imi_fixo ? 'valor da nota de cobrança' : '', imiV > 0 ? (titularesImi(i) === 2 ? 'dois titulares (' + eur(imiV / 2) + ' cada)' : i.imi_nome ? 'nota de ' + esc(i.imi_nome) : 'um titular') : '', imiV > 0 && imiP.length ? 'paga-se em ' + mesesImiTxt(imiP) : ''].filter(Boolean).join(' · ') : '',
        Number(i.caucao) > 0 ? ico('check', 14) + ' Caução ' + eur(i.caucao) : '',
        temCpcv(i) ? ico('file', 14) + ' CPCV (' + (i.cpcv_papel === 'venda' ? 'venda' : 'compra') + ')' + [Number(i.cpcv_preco) > 0 ? 'preço ' + eur(i.cpcv_preco) : '', Number(i.cpcv_sinal) > 0 ? 'sinal ' + eur(i.cpcv_sinal) : '', i.cpcv_data ? 'assinado a ' + esc(dataTxt(dataDe(i.cpcv_data))) : '', i.cpcv_feito ? 'escritura feita' : i.cpcv_escritura_ate ? 'escritura até ' + esc(dataTxt(dataDe(i.cpcv_escritura_ate))) : ''].filter(Boolean).map(x => ' · ' + x).join('') : '',
        i.contacto ? ico('mail', 14) + ' ' + esc(i.contacto) : '', i.notas ? ico('pencil', 14) + ' ' + esc(i.notas) : '']
@@ -3163,7 +3176,10 @@ function vImiForm(f, campo) {
       ${campo('imTaxa', 'Taxa de IMI (%)', numTxt(f.imi_taxa), 'inputmode="decimal" autocomplete="off" placeholder="' + taxaSug + '"')}
     </div>
     <div class="field"><label for="imTit">Em nome de</label><select class="input" id="imTit" data-redesenha>${[[1, 'Um titular'], [2, 'Dois titulares (metade cada)']].map(([k, t]) => `<option value="${k}" ${titularesImi(f) === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
-      <span class="muted small">Com dois titulares, cada um recebe a sua nota de cobrança (uma por NIF).</span></div>
+      <span class="muted small">Com dois titulares, cada um recebe metade na sua nota de cobrança (uma por NIF).</span></div>
+    ${S.temColImiNome && titularesImi(f) === 1 ? `${campo('imNomeImi', 'Nota de cobrança em nome de ' + op, f.imi_nome, 'maxlength="40" list="listaTitImi" autocomplete="off" placeholder="' + esc(nomesTitularesImi()[0] || 'Nome') + '"')}
+      <datalist id="listaTitImi">${nomesTitularesImi().map(n => `<option value="${esc(n)}"></option>`).join('')}</datalist>
+      <span class="muted small" style="margin-top:-6px">A app junta os imóveis de cada pessoa numa nota e conta as prestações pelo total dela.</span>` : ''}
     <label class="row" style="gap:10px;cursor:pointer"><input type="checkbox" id="imHpp" data-redesenha ${f.imi_hpp ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--accent)"><span><b style="font-size:14px">Habitação própria permanente</b><span class="muted small" style="display:block">Desconta o IMI Familiar conforme os dependentes.</span></span></label>
     ${f.imi_hpp ? `<div class="field"><label for="imDep">Dependentes</label><select class="input" id="imDep" data-redesenha>${['Nenhum', '1 (menos 30 €)', '2 (menos 70 €)', '3 ou mais (menos 140 €)'].map((t, k) => `<option value="${k}" ${Number(f.imi_dependentes || 0) === k ? 'selected' : ''}>${t}</option>`).join('')}</select></div>` : ''}
     ${eEmpresa() ? `<label class="row" style="gap:10px;cursor:pointer"><input type="checkbox" id="imHab" ${f.habitacao !== false ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--accent)"><span><b style="font-size:14px">Prédio de habitação</b><span class="muted small" style="display:block">Conta para o AIMI da empresa (0,4% do VPT, em setembro). Desmarca em comércio, serviços ou terrenos.</span></span></label>` : ''}
@@ -3202,7 +3218,7 @@ function sincronizarImovel() {
   const v = { nome: g('imNome'), morada: g('imMorada'), inquilino: g('imInq'), contacto: g('imCont'), renda: g('imRenda'), dia_pagamento: g('imDia'), inicio: g('imIni'), fim: g('imFim'),
     renovacao_auto: g('imAuto'), renovacao_meses: g('imRenM'), aviso_dias: g('imAviso'), caucao: g('imCaucao'), atualiza_renda: g('imAtu'), imi: g('imImi'), condominio: g('imCond'),
     outros_desc: g('imOutDesc'), outros_custos: g('imOut'), tem_gestora: g('imGest'), gestora_nome: g('imGNome'), gestora_nif: g('imGNif'), gestora_comissao: g('imGCom'), gestora_iva: g('imGIva'), credito_id: g('imCred'), notas: g('imNotas'), ativo: g('imAtivo'),
-    artigo_matricial: g('imArt'), vpt: g('imVpt'), municipio: g('imMun'), imi_taxa: g('imTaxa'), imi_hpp: g('imHpp'), imi_dependentes: g('imDep'), habitacao: g('imHab'), imi_fixo: g('imFixo'), imi_titulares: g('imTit'), recibo_proprio: g('imRec'),
+    artigo_matricial: g('imArt'), vpt: g('imVpt'), municipio: g('imMun'), imi_taxa: g('imTaxa'), imi_hpp: g('imHpp'), imi_dependentes: g('imDep'), habitacao: g('imHab'), imi_fixo: g('imFixo'), imi_titulares: g('imTit'), imi_nome: g('imNomeImi'), recibo_proprio: g('imRec'),
     tem_cpcv: g('imCpcv'), cpcv_papel: g('imCpPapel'), cpcv_preco: g('imCpPreco'), cpcv_sinal: g('imCpSinal'), cpcv_data: g('imCpData'), cpcv_escritura_ate: g('imCpEsc'), cpcv_feito: g('imCpFeito'),
     valor_compra: g('imCompra'), custos_compra: g('imCustC'), area_m2: g('imArea'), tipo_imovel: g('imTipoI'), quota_pct: g('imQuota'), valor_mercado: g('imMerc') };
   Object.keys(v).forEach(k => { if (v[k] !== undefined) f[k] = v[k]; });
@@ -3265,6 +3281,7 @@ async function guardarImovel() {
       imi_dependentes: f.imi_hpp ? Math.min(3, Math.max(0, Number(f.imi_dependentes) || 0)) : 0, imi_fixo: !!f.imi_fixo };
     const calc = imiCalculado(imiInfo);
     if (f.imi_titulares != null && String(f.imi_titulares) !== '') imiInfo.imi_titulares = Number(f.imi_titulares) === 1 ? 1 : 2;
+    if (S.temColImiNome) imiInfo.imi_nome = titularesImi(f) === 1 ? String(f.imi_nome || '').trim().slice(0, 40) || null : null;
     Object.assign(payload, imiInfo, { artigo_matricial: art || null, vpt_ano: Number(f.vpt_ano) >= 1950 && Number(f.vpt_ano) <= 2100 ? Number(f.vpt_ano) : null,
       habitacao: f.habitacao !== false, vpt: vpt != null ? r2(vpt) : null, imi: !imiInfo.imi_fixo && calc != null ? calc : payload.imi });
   }
@@ -3287,7 +3304,7 @@ async function guardarImovel() {
   let id = f.id, res;
   if (id) res = await sb.from('imoveis').update(payload).eq('id', id);
   else { res = await sb.from('imoveis').insert(Object.assign({ agregado_id: S.ag.id }, payload)).select('id').single(); if (res.data) id = res.data.id; }
-  if (res.error) { if (btn) btn.disabled = false; if (/valor_compra|custos_compra|area_m2|tipo_imovel|quota_pct|valor_mercado/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_rentabilidade.sql no Supabase.'); if (/cpcv/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_cpcv.sql no Supabase.'); if (/imi_titulares/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_titulares.sql no Supabase.'); if (/vpt|imi_|municipio|artigo_matricial|habitacao/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_imi.sql no Supabase.'); if (/gestora/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_gestao.sql no Supabase.'); if (/seguro_ids/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_seguros.sql no Supabase.'); return falha(/imoveis|relation|schema cache/i.test(res.error.message || '') ? 'Falta correr o ficheiro sql/imoveis.sql no Supabase.' : (res.error.message || 'Não consegui guardar.')); }
+  if (res.error) { if (btn) btn.disabled = false; if (/valor_compra|custos_compra|area_m2|tipo_imovel|quota_pct|valor_mercado/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_rentabilidade.sql no Supabase.'); if (/cpcv/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_cpcv.sql no Supabase.'); if (/imi_nome/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_imi_nome.sql no Supabase.'); if (/imi_titulares/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_titulares.sql no Supabase.'); if (/vpt|imi_|municipio|artigo_matricial|habitacao/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_imi.sql no Supabase.'); if (/gestora/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_gestao.sql no Supabase.'); if (/seguro_ids/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_seguros.sql no Supabase.'); return falha(/imoveis|relation|schema cache/i.test(res.error.message || '') ? 'Falta correr o ficheiro sql/imoveis.sql no Supabase.' : (res.error.message || 'Não consegui guardar.')); }
   if (f.novoContrato && id) {
     try {
       const p = await prepararAnexo(f.novoContrato);
