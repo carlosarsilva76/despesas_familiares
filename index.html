@@ -248,7 +248,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.46';
+const VERSAO = 'v1.47';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -663,7 +663,7 @@ async function abrirAgregado(id) {
   await Promise.all([carregarBase(), carregarMes(), carregarCreditos(), carregarPendentes(), carregarSeguros(), carregarMensais(), carregarImoveis(), carregarEntrada()]);
   await carregarFotos();
   novoForm();
-  S.subsDesp = null; S.subsMarcas = {}; S.fat = null; S.fs = null;
+  S.subsDesp = null; S.subsMarcas = {}; S.fat = null; S.fs = null; S.calc = null;
   if ((S.contrAba === 'faturacao' || S.contrAba === 'faturas') && S.ag.tipo !== 'empresa') S.contrAba = 'creditos';
   if (S.contrAba === 'faturas') carregarFaturasEnv().then(() => { if (S.ag && S.ag.id === id) { render.manterScroll = true; render(); } }).catch(e => console.warn(e));
   render();
@@ -2276,6 +2276,8 @@ async function carregarImoveis() {
   if (error) { S.imoveis = []; S.imoErro = /imoveis|relation|schema cache|does not exist/i.test(error.message || '') ? 'tabela' : (error.message || 'erro'); return; }
   S.imoErro = null; S.imoveis = data || [];
   S.temColRecibo = S.imoveis.some(i => 'recibo_proprio' in i);
+  S.temColRent = S.imoveis.some(i => 'valor_compra' in i);
+  if (S.temColRent) await carregarMercado(S.imoveis.map(i => i.municipio)).catch(e => console.warn(e));
   const d = await sb.from('imovel_documentos').select('*').eq('agregado_id', S.ag.id).order('data', { ascending: false, nullsFirst: false }).order('criado_em', { ascending: false });
   if (d.error) { S.imoDocs = []; S.docsErro = /imovel_documentos|relation|schema cache|does not exist/i.test(d.error.message || '') ? 'tabela' : (d.error.message || 'erro'); }
   else { S.imoDocs = d.data || []; S.docsErro = null; }
@@ -2755,6 +2757,7 @@ function alertasImovel(i) {
     const d = proxAtualizacao(i), n = d ? diasAte(d) : null;
     if (n != null && n >= 0 && n <= 45) out.push([1, `A ${dataTxt(d)} faz mais um ano de contrato: podes atualizar a renda pelo coeficiente anual. Avisa o inquilino por escrito com 30 dias de antecedência.`]);
   }
+  const am = S.temColRent ? alertaMercado(i) : null; if (am) out.push(am);
   const k = contasImovel(i);
   if (k.renda > 0 && k.saldo < 0) out.push([1, `A renda não cobre os custos e a prestação: faltam ${eur(-k.saldo)} por mês.`]);
   return out;
@@ -2775,11 +2778,205 @@ function resumoImoveis() {
   return t;
 }
 
+/* =====================================================================
+   RENTABILIDADE DOS IMÓVEIS — v1.47
+   Valor de mercado = área × €/m² do concelho (INE, avaliação bancária,
+   lido pelo Mac todos os meses) × a tua parte; ou o valor escrito à mão.
+   Rentabilidade bruta = rendas do ano ÷ preço; líquida = (rendas − custos)
+   ÷ (preço + custos da compra). Os custos são os do cartão (IMI,
+   condomínio, seguros, gestão, outros). Antes de IRS.
+   ===================================================================== */
+function pctTxt(v, casas) { return isFinite(v) ? (v * 100).toFixed(casas == null ? 1 : casas).replace('.', ',') + '%' : '—'; }
+function m2Txt(v) { return new Intl.NumberFormat('pt-PT', { maximumFractionDigits: 0 }).format(v) + ' €/m²'; }
+async function carregarMercado(municipios) {
+  const nomes = [...new Set((municipios || []).map(m => String(m || '').trim()).filter(Boolean))];
+  if (!nomes.length) return;
+  const r = await sb.from('mercado_m2').select('municipio, tipo, mes, valor').in('municipio', nomes).order('mes', { ascending: false }).limit(2000);
+  if (r.error) { S.mercadoErro = true; return; }
+  S.mercadoErro = false; S.mercado = S.mercado || {};
+  nomes.forEach(n => { delete S.mercado[norm(n)]; });
+  (r.data || []).forEach(x => {
+    const m = S.mercado[norm(x.municipio)] = S.mercado[norm(x.municipio)] || { nome: x.municipio };
+    const t = m[x.tipo] = m[x.tipo] || { valor: Number(x.valor), mes: x.mes, antes: null };
+    if (x.mes !== t.mes && !t.antes) { const a = dataDe(t.mes), b = dataDe(x.mes); if ((a.getFullYear() - b.getFullYear()) * 12 + a.getMonth() - b.getMonth() === 12) t.antes = Number(x.valor); }
+  });
+}
+function precoM2(municipio, tipo) {
+  const m = S.mercado && S.mercado[norm(String(municipio || '').trim())]; if (!m) return null;
+  const t = m[tipo || 'total'] || m.total || m.apartamento || m.moradia; return t ? Object.assign({ municipio: m.nome }, t) : null;
+}
+function quotaImovel(i) { const q = Number(i.quota_pct); return q > 0 && q <= 100 ? q / 100 : 1; }
+function valorMercadoImovel(i) {
+  if (Number(i.valor_mercado) > 0) return { valor: Number(i.valor_mercado), fonte: 'manual', data: i.valor_mercado_data || null };
+  const area = Number(i.area_m2), p = precoM2(i.municipio, i.tipo_imovel);
+  if (!(area > 0) || !p) return null;
+  return { valor: Math.round(area * p.valor * quotaImovel(i)), fonte: 'ine', m2: p.valor, mes: p.mes, var12: p.antes ? p.valor / p.antes - 1 : null, area, quota: quotaImovel(i) };
+}
+function rentabilidadeImovel(i) {
+  const k = contasImovel(i), rendaAno = k.renda * 12, custosAno = k.custos * 12, liq = rendaAno - custosAno;
+  const preco = Number(i.valor_compra) > 0 ? Number(i.valor_compra) : 0, inv = preco ? preco + (Number(i.custos_compra) || 0) : 0, vm = valorMercadoImovel(i);
+  return { rendaAno, custosAno, liq, preco, inv, vm,
+    brutaCompra: preco ? rendaAno / preco : NaN, liqCompra: inv ? liq / inv : NaN,
+    brutaMerc: vm ? rendaAno / vm.valor : NaN, liqMerc: vm ? liq / vm.valor : NaN,
+    valoriz: inv && vm ? vm.valor / inv - 1 : NaN };
+}
+function textoMercado(vm) {
+  if (!vm) return '';
+  if (vm.fonte === 'manual') return 'valor indicado por ti' + (vm.data ? ' a ' + esc(dataTxt(dataDe(vm.data))) : '');
+  const d = dataDe(vm.mes);
+  return numTxt(vm.area) + ' m² × ' + m2Txt(vm.m2) + (vm.quota < 1 ? ' × ' + numTxt(Math.round(vm.quota * 1000) / 10) + '%' : '') + ' (INE, ' + MESES_LONGOS[d.getMonth()] + ' ' + d.getFullYear()
+    + (vm.var12 != null ? '; ' + (vm.var12 >= 0 ? '+' : '') + pctTxt(vm.var12) + ' num ano' : '') + ')';
+}
+function vRentImovel(i) {
+  if (!S.temColRent) return '';
+  const r = rentabilidadeImovel(i), arr = !semArrendamento(i);
+  if (!r.preco && !r.vm) return arr && podeEscrever() ? `<div class="muted small row" style="gap:6px">${ico('chart', 14)}<span>Para ver a rentabilidade, indica em Editar o preço de compra e a área (o valor de mercado vem do INE).</span></div>` : '';
+  const m = [];
+  if (arr && r.preco) m.push(metrica('Rentab. líquida (compra)', pctTxt(r.liqCompra)));
+  if (arr && r.vm) m.push(metrica('Rentab. líquida (mercado)', pctTxt(r.liqMerc)));
+  if (r.vm) m.push(metrica('Valor de mercado', '≈ ' + eur(r.vm.valor)));
+  if (r.vm && r.inv) m.push(metrica('Valorização', (r.valoriz >= 0 ? '+' : '') + pctTxt(r.valoriz)));
+  const nota = [arr && r.preco ? 'Bruta ' + pctTxt(r.brutaCompra) + ' sobre a compra' : '', arr && r.vm ? 'bruta ' + pctTxt(r.brutaMerc) + ' sobre o mercado' : '',
+    arr ? 'líquido ' + eur(r.liq) + '/ano antes de IRS' : '', r.inv ? 'investido ' + eur(r.inv) : '', r.vm ? 'mercado: ' + textoMercado(r.vm) : ''].filter(Boolean).join(' · ');
+  return `<div class="stack" style="gap:6px"><div class="metricas">${m.join('')}</div>${nota ? `<div class="muted small row" style="gap:6px;align-items:flex-start">${ico('chart', 14)}<span>${nota}</span></div>` : ''}</div>`;
+}
+function resumoRentabilidade() {
+  let liq = 0, base = 0;
+  (S.imoveis || []).filter(i => i.ativo !== false && !semArrendamento(i)).forEach(i => {
+    const r = rentabilidadeImovel(i), b = r.vm ? r.vm.valor : r.inv; if (b > 0) { liq += r.liq; base += b; }
+  });
+  return base > 0 ? liq / base : NaN;
+}
+function alertaMercado(i) {
+  if (!(Number(i.valor_mercado) > 0)) return null;
+  const d = i.valor_mercado_data ? dataDe(i.valor_mercado_data) : null;
+  if (d && diasAte(d) > -540) return null;
+  return [1, 'O valor de mercado foi escrito à mão' + (d ? ' a ' + dataTxt(d) : '') + '. Atualiza-o, ou apaga-o e indica a área para a app usar os preços do INE.'];
+}
+
+/* formulário do imóvel */
+function vRentForm(f, campo) {
+  if (!S.temColRent && !('valor_compra' in f)) return '';
+  const op = '<span style="font-weight:400">(opcional)</span>';
+  return `<div class="col-titulo" style="margin-top:6px">${ico('chart', 16)}Valor e rentabilidade</div>
+    <div class="row" style="gap:10px;align-items:flex-end">
+      ${campo('imCompra', 'Preço de compra (€) ' + op, numTxt(f.valor_compra), 'inputmode="decimal" autocomplete="off"')}
+      ${campo('imCustC', 'Custos da compra (€) ' + op, numTxt(f.custos_compra), 'inputmode="decimal" autocomplete="off" placeholder="IMT, selo, escritura, obras"')}
+    </div>
+    <div class="row" style="gap:10px;align-items:flex-end">
+      ${campo('imArea', 'Área bruta privativa (m²) ' + op, numTxt(f.area_m2), 'inputmode="decimal" autocomplete="off" placeholder="na caderneta"')}
+      <div class="field grow"><label for="imTipoI">Tipo</label><select class="input" id="imTipoI">${[['apartamento', 'Apartamento'], ['moradia', 'Moradia']].map(([k, t]) => `<option value="${k}" ${(f.tipo_imovel || 'apartamento') === k ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+    </div>
+    <div class="row" style="gap:10px;align-items:flex-end">
+      ${campo('imQuota', 'A tua parte (%)', numTxt(f.quota_pct), 'inputmode="decimal" autocomplete="off" placeholder="100"')}
+      ${campo('imMerc', 'Valor de mercado (€) ' + op, numTxt(f.valor_mercado), 'inputmode="decimal" autocomplete="off" placeholder="vazio = INE"')}
+    </div>
+    <span class="muted small">Preço e custos: a tua parte. Sem valor de mercado escrito, a app usa a área × o €/m² do concelho (INE, atualizado todos os meses pelo Mac).</span>
+    <span class="muted small" id="imRentPrev">${textoRentPrev(f)}</span>`;
+}
+function imovelDoForm(f) {
+  const n = (x) => { const v = numPt(x == null ? '' : String(x)); return isFinite(v) ? v : null; };
+  return Object.assign({}, f, { renda: n(f.renda) || 0, condominio: n(f.condominio) || 0, outros_custos: n(f.outros_custos) || 0, imi: n(f.imi) || 0, vpt: n(f.vpt),
+    gestora_comissao: n(f.gestora_comissao), valor_compra: n(f.valor_compra), custos_compra: n(f.custos_compra), area_m2: n(f.area_m2), quota_pct: n(f.quota_pct), valor_mercado: n(f.valor_mercado),
+    gestora_nome: (f.tem_gestora != null ? f.tem_gestora : !!f.gestora_nome) ? (f.gestora_nome || 'x') : null });
+}
+function textoRentPrev(f) {
+  const i = imovelDoForm(f), r = rentabilidadeImovel(i), out = [];
+  if (r.vm) out.push('Valor de mercado ≈ <b>' + eur(r.vm.valor) + '</b> (' + textoMercado(r.vm) + ')');
+  else if (Number(i.area_m2) > 0 && !precoM2(i.municipio, i.tipo_imovel)) out.push(i.municipio ? 'Ainda não há preços do INE para ' + esc(i.municipio) + ' (o Mac vai buscá-los).' : 'Indica o município (no IMI) para usar os preços do INE.');
+  if (r.rendaAno > 0 && r.preco) out.push('rentabilidade líquida <b>' + pctTxt(r.liqCompra) + '</b> sobre a compra');
+  if (r.rendaAno > 0 && r.vm) out.push('<b>' + pctTxt(r.liqMerc) + '</b> sobre o mercado');
+  return out.join(' · ');
+}
+
+/* calculadora */
+function novaCalc(i) {
+  const c = { fid: String(Math.random()), imovel: i ? i.id : '', irs: eEmpresa() ? '' : '25' };
+  if (i) {
+    const k = contasImovel(i), vm = valorMercadoImovel(i);
+    Object.assign(c, { preco: numTxt(Number(i.valor_compra) || (vm ? vm.valor : '') || ''), custos: numTxt(Number(i.custos_compra) || ''), renda: numTxt(Number(i.renda) || ''),
+      custosMes: numTxt(Math.round(k.custos * 100) / 100 || ''), area: numTxt(Number(i.area_m2) || ''), municipio: i.municipio || '', tipo: i.tipo_imovel || 'apartamento', quota: numTxt(Number(i.quota_pct) || '') });
+    if (k.c) { c.prestacao = numTxt(Math.round(k.prest * 100) / 100); }
+  } else Object.assign(c, { tipo: 'apartamento', imi: '', cond: '', seg: '', gest: '' });
+  return c;
+}
+function lerCalc() {
+  const c = S.calc; if (!c) return;
+  document.querySelectorAll('[data-calc]').forEach(e => { c[e.dataset.calc] = e.value; });
+}
+function contasCalc(c) {
+  const n = (x) => { const v = numPt(x == null ? '' : String(x)); return isFinite(v) ? v : 0; };
+  const preco = n(c.preco), custosC = n(c.custos), renda = n(c.renda), inv = preco + custosC;
+  const custosMes = c.imovel ? n(c.custosMes) : n(c.imi) / 12 + n(c.cond) + n(c.seg) / 12 + renda * n(c.gest) / 100 * (1 + IVA_GESTAO);
+  const vacancia = n(c.vazio) / 12, rendaAno = renda * (12 - Math.min(12, n(c.vazio))), custosAno = custosMes * 12, liq = rendaAno - custosAno;
+  const irs = Math.min(100, n(c.irs)) / 100, liqIrs = liq > 0 ? liq * (1 - irs) : liq;
+  const entrada = n(c.entrada), prest = n(c.prestacao), caixaMes = (liqIrs - prest * 12) / 12;
+  const area = n(c.area), p = precoM2(c.municipio, c.tipo), q = n(c.quota) > 0 && n(c.quota) <= 100 ? n(c.quota) / 100 : 1;
+  return { preco, inv, renda, rendaAno, custosAno, liq, liqIrs, irs, entrada, prest, caixaMes, vacancia, area, p, q,
+    bruta: preco ? renda * 12 / preco : NaN, liquida: inv ? liq / inv : NaN, aposIrs: inv ? liqIrs / inv : NaN,
+    retCapital: entrada ? caixaMes * 12 / entrada : NaN, anos: liqIrs > 0 && inv ? inv / liqIrs : NaN,
+    m2Pago: area && preco ? preco / (area * q) : NaN, mercado: area && p ? area * p.valor * q : NaN };
+}
+function vResCalc() {
+  const c = S.calc, r = contasCalc(c), linha = (t, v, forte) => `<div class="row between" style="gap:10px"><span class="muted">${t}</span>${forte ? '<b>' + v + '</b>' : '<span>' + v + '</span>'}</div>`;
+  if (!r.renda || !r.preco) return `<div class="muted small">Indica pelo menos o preço e a renda por mês.</div>`;
+  return `<div class="hero"><span class="sub">Rentabilidade líquida</span><span class="big">${pctTxt(r.liquida)}</span>
+      <div class="metricas">${metrica('Bruta', pctTxt(r.bruta))}${metrica(r.irs ? 'Depois de impostos' : 'Sem impostos', pctTxt(r.aposIrs))}
+        ${metrica('Líquido por ano', eur(r.liq))}${metrica('Recupera em', isFinite(r.anos) ? numTxt(Math.round(r.anos * 10) / 10) + ' anos' : '—')}</div></div>
+    <div class="card stack" style="gap:6px">
+      ${linha('Rendas por ano', eur(r.rendaAno))}${linha('Custos por ano', eur(r.custosAno))}${linha('Investimento (preço + custos)', eur(r.inv))}
+      ${r.irs ? linha('Impostos sobre o lucro (' + numTxt(Math.round(r.irs * 1000) / 10) + '%)', eur(r.liq - r.liqIrs)) : ''}
+      ${r.prest || r.entrada ? linha('Fica por mês depois da prestação', eur(r.caixaMes), true) : ''}
+      ${r.entrada ? linha('Retorno do dinheiro que puseste', pctTxt(r.retCapital), true) : ''}
+      ${isFinite(r.m2Pago) ? linha('Preço por m²', m2Txt(r.m2Pago)) : ''}
+      ${r.p ? linha('Mediana em ' + esc(r.p.municipio) + ' (INE)', m2Txt(r.p.valor) + (r.p.antes ? ' · ' + (r.p.valor >= r.p.antes ? '+' : '') + pctTxt(r.p.valor / r.p.antes - 1) + ' num ano' : '')) : ''}
+      ${isFinite(r.m2Pago) && r.p ? `<div class="small ${r.m2Pago > r.p.valor * 1.1 ? 'aviso-txt' : 'muted'}">${r.m2Pago > r.p.valor ? 'Acima' : 'Abaixo'} da mediana do concelho em ${pctTxt(Math.abs(r.m2Pago / r.p.valor - 1), 0)}.</div>` : ''}
+      ${isFinite(r.mercado) ? linha('Valor de mercado estimado', eur(r.mercado)) : ''}
+    </div>
+    <div class="muted small">Líquida = (rendas − custos) ÷ (preço + custos da compra). Bruta = rendas ÷ preço. Os juros do crédito não entram na rentabilidade, só no «fica por mês».</div>`;
+}
+function vCalcRent() {
+  const c = S.calc, campo = (k, rot, extra) => `<div class="field grow"><label for="calc_${k}">${rot}</label><input class="input" id="calc_${k}" data-calc="${k}" value="${esc(c[k] == null ? '' : c[k])}" inputmode="decimal" autocomplete="off" ${extra || ''}></div>`;
+  const ims = (S.imoveis || []).filter(i => i.ativo !== false);
+  const munis = Object.values(S.mercadoTodos || {}).sort((a, b) => a.localeCompare(b, 'pt'));
+  return `<div class="stack" data-fid="${esc(c.fid)}">
+    <div class="row between"><h1>Calcular rentabilidade</h1><button type="button" class="link" data-act="fecharCalc">Fechar</button></div>
+    <div class="field"><label for="calcIm">Imóvel</label><select class="input" id="calcIm" data-chg="calcIm">
+      <option value="">Outro imóvel (simulação)</option>${ims.map(i => `<option value="${i.id}" ${c.imovel === i.id ? 'selected' : ''}>${esc(i.nome)}</option>`).join('')}</select></div>
+    <div class="row" style="gap:10px;align-items:flex-end">${campo('preco', 'Preço (€)')}${campo('custos', 'Custos da compra (€)', 'placeholder="IMT, selo, escritura"')}</div>
+    <div class="row" style="gap:10px;align-items:flex-end">${campo('renda', 'Renda por mês (€)')}${campo('vazio', 'Meses vazio por ano', 'placeholder="0"')}</div>
+    ${c.imovel ? campo('custosMes', 'Custos por mês (€)', 'placeholder="IMI, condomínio, seguros, gestão"') + '<span class="muted small">Vem do imóvel: IMI, condomínio, seguros, gestão e outros.</span>'
+      : `<div class="row" style="gap:10px;align-items:flex-end">${campo('imi', 'IMI por ano (€)')}${campo('cond', 'Condomínio por mês (€)')}</div>
+         <div class="row" style="gap:10px;align-items:flex-end">${campo('seg', 'Seguros por ano (€)')}${campo('gest', 'Gestão (% da renda + IVA)', 'placeholder="0"')}</div>`}
+    <div class="row" style="gap:10px;align-items:flex-end">${campo('irs', eEmpresa() ? 'IRC (%)' : 'IRS sobre rendas (%)', 'placeholder="' + (eEmpresa() ? 'taxa da empresa' : '25') + '"')}${campo('entrada', 'Dinheiro teu (€)', 'placeholder="se houver crédito"')}</div>
+    ${campo('prestacao', 'Prestação do crédito por mês (€)', 'placeholder="0"')}
+    <div class="row" style="gap:10px;align-items:flex-end">${campo('area', 'Área (m²)')}
+      <div class="field grow"><label for="calc_municipio">Concelho</label><input class="input" id="calc_municipio" data-calc="municipio" value="${esc(c.municipio || '')}" list="listaConcelhos" autocomplete="off" placeholder="ex.: Braga"></div></div>
+    ${munis.length ? `<datalist id="listaConcelhos">${munis.map(m => `<option value="${esc(m)}"></option>`).join('')}</datalist>` : ''}
+    <div class="field"><label for="calc_tipo">Tipo</label><select class="input" id="calc_tipo" data-calc="tipo">${[['apartamento', 'Apartamento'], ['moradia', 'Moradia']].map(([k, t]) => `<option value="${k}" ${c.tipo === k ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+    <div id="calcRes" class="stack">${vResCalc()}</div>
+  </div>`;
+}
+async function abrirCalc(i) {
+  S.calc = novaCalc(i); S.imoForm = null; S.docForm = null;
+  S.tab = 'creditos'; S.contrAba = 'imoveis'; render.reset = ['credform', 'm-creditos']; render();
+  if (!S.mercadoTodos) {
+    const r = await sb.from('mercado_m2').select('municipio').eq('tipo', 'total').order('mes', { ascending: false }).limit(400);
+    if (!r.error) { S.mercadoTodos = {}; (r.data || []).forEach(x => { if (!/^(Portugal|Continente)$/.test(x.municipio)) S.mercadoTodos[norm(x.municipio)] = x.municipio; }); if (S.calc) { render.manterScroll = true; render(); } }
+  }
+}
+async function calcConcelho() {
+  const c = S.calc; if (!c || !c.municipio) return;
+  if (!precoM2(c.municipio, c.tipo)) await carregarMercado([(S.mercadoTodos || {})[norm(c.municipio)] || c.municipio]).catch(() => {});
+  const el = document.getElementById('calcRes'); if (el) el.innerHTML = vResCalc();
+}
+
 function vImoveis(desk) {
   if (!desk && S.docForm) return vFormDocImovel();
   if (!desk && S.imoForm) return vFormImovel();
+  if (!desk && S.calc) return vCalcRent();
   const topo = `<div class="row between"><div><div class="muted">${esc(S.ag.nome)}</div><h1>Contratos</h1></div>
-    ${podeEscrever() && !S.imoErro && !desk ? `<button class="btn sec" style="min-height:44px;font-size:14px" data-act="novoImovel">${ico('plus', 16)} Novo</button>` : ''}</div>${abasContratos()}`;
+    <span class="row" style="gap:8px">${S.temColRent && !S.imoErro && !desk ? `<button class="btn sec" style="min-height:44px;font-size:14px" data-act="abrirCalc">${ico('chart', 16)} Calcular</button>` : ''}${podeEscrever() && !S.imoErro && !desk ? `<button class="btn sec" style="min-height:44px;font-size:14px" data-act="novoImovel">${ico('plus', 16)} Novo</button>` : ''}</span></div>${abasContratos()}`;
   if (S.imoErro === 'tabela') return `<div class="stack">${topo}<div class="card stack" style="gap:8px">${ico('key', 26)}<b>Falta preparar a base de dados</b>
     <span class="muted">Para guardar imóveis, o administrador tem de correr uma vez o ficheiro <b>sql/imoveis.sql</b> no Supabase (SQL Editor › New query › colar › Run). Depois volta a abrir a app.</span></div></div>`;
   if (S.imoErro) return `<div class="stack">${topo}<div class="card err">Não consegui carregar os imóveis: ${esc(S.imoErro)}</div></div>`;
@@ -2791,7 +2988,7 @@ function vImoveis(desk) {
   return `<div class="stack">${topo}
     ${r.n ? `<div class="hero"><span class="sub">Rendas por mês</span><span class="big">${eur(r.renda)}</span>
       <div class="metricas">${metrica('Custos', eur(r.custos))}${metrica('Prestações', eur(r.prest))}
-        ${metrica('Fica por mês', eur(r.saldo))}${metrica('Por ano', eur(r.saldo * 12))}</div></div>` : ''}
+        ${metrica('Fica por mês', eur(r.saldo))}${metrica('Por ano', eur(r.saldo * 12))}${S.temColRent && isFinite(resumoRentabilidade()) ? metrica('Rentab. líquida', pctTxt(resumoRentabilidade())) : ''}</div></div>` : ''}
     ${al.length ? `<div class="card stack seg-alertas" style="gap:10px"><b class="row" style="gap:8px">${ico('alert', 18)}${al.length} ${al.length === 1 ? 'alerta' : 'alertas'}</b>
       ${al.map(a => `<button class="seg-alerta n${a.nivel}" data-act="${podeEscrever() && a.i.id ? 'editarImovel' : 'nada'}" data-id="${a.i.id}"><b>${esc(a.i.nome)}</b><span>${a.texto}</span></button>`).join('')}</div>` : ''}
     ${r.prazos.length ? `<div class="card stack" style="gap:8px"><b class="row" style="gap:8px">${ico('calendar', 18)}Próximos prazos</b>
@@ -2823,6 +3020,7 @@ function cartaoImovel(i) {
       ${semArrendamento(i) ? '' : metrica(i.renovacao_auto !== false ? 'Renova a' : 'Termina a', esc(dataTxt(t.fim)))}
       ${i.renovacao_auto !== false && t.prazo ? metrica('Avisar até', esc(dataTxt(t.prazo))) : ''}
     </div>
+    ${vRentImovel(i)}
     ${[custos.length ? ico('wallet', 14) + ' ' + custos.join(' · ') : '',
        i.gestora_nome ? ico('briefcase', 14) + ' Gerido por ' + esc(i.gestora_nome) + (i.gestora_nif ? ' · NIF ' + esc(i.gestora_nif) : '') + (Number(i.gestora_comissao) > 0 ? ' · ' + numTxt(i.gestora_comissao) + '% da renda' + (i.gestora_iva !== false ? ' + IVA' : '') : '') : '',
        k.segs.length ? ico('shield', 14) + ' ' + k.segs.map(s => esc(s.nome) + ' (' + eur(premioAnual(s)) + '/ano)').join(' · ') : '',
@@ -2838,6 +3036,7 @@ function cartaoImovel(i) {
     ${vDocsImovel(i)}
     <div class="row" style="gap:14px;flex-wrap:wrap">
       ${t.fim ? `<button class="link" data-act="calendarioImovel" data-id="${i.id}">${ico('calendar', 15)} Lembrete no calendário</button>` : ''}
+      ${S.temColRent && !semArrendamento(i) ? `<button class="link" data-act="abrirCalc" data-id="${i.id}">${ico('chart', 15)} Simular rentabilidade</button>` : ''}
     </div>
   </div>`;
 }
@@ -2845,6 +3044,7 @@ function cartaoImovel(i) {
 function vImovelLado() {
   if (S.docForm) return vFormDocImovel();
   if (S.imoForm) return vFormImovel();
+  if (S.calc) return vCalcRent();
   return `<div class="col-titulo">${ico('key', 16)}Imóveis arrendados</div>
     <div class="card stack" style="gap:10px">
       <b>Como funciona</b>
@@ -2852,7 +3052,9 @@ function vImovelLado() {
       <span class="muted">Se o contrato renova sozinho, a app avisa 90 e 30 dias antes do último dia para dizeres ao inquilino que não queres renovar. Também lembra quando podes atualizar a renda.</span>
       <span class="muted">Anexa o contrato de arrendamento em PDF e a app preenche as datas, a renda e a renovação. Num CPCV lê o preço, o sinal e o prazo da escritura, e avisa 60 e 15 dias antes. Os PDF são lidos neste aparelho; digitalizações (imagens) não se conseguem ler.</span>
       <span class="muted">O IMI calcula-se pelo VPT da caderneta predial e pela taxa do município. A app mostra as prestações do ano (maio, agosto, novembro) e avisa antes de cada uma.</span>
+      ${S.temColRent ? `<span class="muted">Rentabilidade: com o preço de compra e a área, a app mostra a rentabilidade líquida sobre a compra e sobre o valor de mercado (área × €/m² do concelho, do INE, atualizado todos os meses).</span>` : ''}
       ${podeEscrever() && !S.imoErro ? `<button class="btn" data-act="novoImovel">${ico('plus', 18)} Adicionar imóvel</button>` : ''}
+      ${S.temColRent && !S.imoErro ? `<button class="btn sec" data-act="abrirCalc">${ico('chart', 18)} Calcular rentabilidade</button>` : ''}
     </div>`;
 }
 
@@ -2899,6 +3101,7 @@ function vFormImovel() {
     </div>
     ${vImiForm(f, campo)}
     ${vGestoraForm(f, campo)}
+    ${vRentForm(f, campo)}
     ${segs.length ? `<fieldset class="field" style="border:0;padding:0;margin:0"><legend style="font-weight:600;font-size:14px;margin-bottom:6px">Seguros do imóvel ${op}</legend>
       <div class="card stack" style="gap:2px;padding:6px 12px">${segs.map(s => { const o = outroImo(s), doCred = f.credito_id && s.credito_id === f.credito_id;
         return `<label class="row" style="gap:10px;cursor:pointer;min-height:44px"><input type="checkbox" name="imSegs" value="${s.id}" ${segIds.includes(s.id) ? 'checked' : ''} style="width:22px;height:22px;flex:0 0 auto;accent-color:var(--accent)"><span class="grow" style="min-width:0"><span style="display:block">${esc(s.nome)}</span><span class="muted small">${eur(premioAnual(s))}/ano${doCred ? ' · do crédito escolhido' : ''}${o ? ' · também em ' + esc(o.nome) : ''}${s.ativo === false ? ' · já não ativo' : ''}</span></span></label>`; }).join('')}</div>
@@ -3000,7 +3203,8 @@ function sincronizarImovel() {
     renovacao_auto: g('imAuto'), renovacao_meses: g('imRenM'), aviso_dias: g('imAviso'), caucao: g('imCaucao'), atualiza_renda: g('imAtu'), imi: g('imImi'), condominio: g('imCond'),
     outros_desc: g('imOutDesc'), outros_custos: g('imOut'), tem_gestora: g('imGest'), gestora_nome: g('imGNome'), gestora_nif: g('imGNif'), gestora_comissao: g('imGCom'), gestora_iva: g('imGIva'), credito_id: g('imCred'), notas: g('imNotas'), ativo: g('imAtivo'),
     artigo_matricial: g('imArt'), vpt: g('imVpt'), municipio: g('imMun'), imi_taxa: g('imTaxa'), imi_hpp: g('imHpp'), imi_dependentes: g('imDep'), habitacao: g('imHab'), imi_fixo: g('imFixo'), imi_titulares: g('imTit'), recibo_proprio: g('imRec'),
-    tem_cpcv: g('imCpcv'), cpcv_papel: g('imCpPapel'), cpcv_preco: g('imCpPreco'), cpcv_sinal: g('imCpSinal'), cpcv_data: g('imCpData'), cpcv_escritura_ate: g('imCpEsc'), cpcv_feito: g('imCpFeito') };
+    tem_cpcv: g('imCpcv'), cpcv_papel: g('imCpPapel'), cpcv_preco: g('imCpPreco'), cpcv_sinal: g('imCpSinal'), cpcv_data: g('imCpData'), cpcv_escritura_ate: g('imCpEsc'), cpcv_feito: g('imCpFeito'),
+    valor_compra: g('imCompra'), custos_compra: g('imCustC'), area_m2: g('imArea'), tipo_imovel: g('imTipoI'), quota_pct: g('imQuota'), valor_mercado: g('imMerc') };
   Object.keys(v).forEach(k => { if (v[k] !== undefined) f[k] = v[k]; });
   fm.querySelectorAll('[data-ndtipo]').forEach(e => { const n = (f.novosDocs || [])[Number(e.dataset.ndtipo)]; if (n && e.value !== '__novo') n.tipo = e.value; });
   fm.querySelectorAll('[data-ndnome]').forEach(e => { const n = (f.novosDocs || [])[Number(e.dataset.ndnome)]; if (n) n.nome = e.value; });
@@ -3069,11 +3273,21 @@ async function guardarImovel() {
   if (temCp || 'cpcv_papel' in f) Object.assign(payload, temCp ? { cpcv_papel: f.cpcv_papel === 'venda' ? 'venda' : 'compra', cpcv_preco: cpPreco != null ? r2(cpPreco) : null, cpcv_sinal: cpSinal != null ? r2(cpSinal) : null,
       cpcv_data: f.cpcv_data || null, cpcv_escritura_ate: f.cpcv_escritura_ate || null, cpcv_feito: !!f.cpcv_feito }
     : { cpcv_papel: null, cpcv_preco: null, cpcv_sinal: null, cpcv_data: null, cpcv_escritura_ate: null, cpcv_feito: false });
+  if (S.temColRent || ['valor_compra', 'custos_compra', 'area_m2', 'quota_pct', 'valor_mercado'].some(k => String(f[k] == null ? '' : f[k]).trim())) {
+    const vc = n(f.valor_compra), cc = n(f.custos_compra), ar = n(f.area_m2), qp = n(f.quota_pct), vm = n(f.valor_mercado);
+    if ([vc, cc, ar, vm].some(v => v != null && v < 0)) return falha('O preço, os custos, a área e o valor de mercado não podem ser negativos.');
+    if (qp != null && !(qp > 0 && qp <= 100)) return falha('A tua parte tem de ser entre 1 e 100%.');
+    if (ar != null && ar > 100000) return falha('A área não parece certa (em m²).');
+    const orig = (S.imoveis || []).find(x => x.id === f.id) || {};
+    Object.assign(payload, { valor_compra: vc ? r2(vc) : null, custos_compra: cc ? r2(cc) : null, area_m2: ar ? r2(ar) : null, tipo_imovel: f.tipo_imovel === 'moradia' ? 'moradia' : 'apartamento',
+      quota_pct: qp && qp < 100 ? r2(qp) : null, valor_mercado: vm ? r2(vm) : null,
+      valor_mercado_data: vm ? (Number(orig.valor_mercado) === r2(vm) && orig.valor_mercado_data ? orig.valor_mercado_data : isoDe(new Date())) : null });
+  }
   const btn = document.querySelector('#fImo button[type=submit]'); if (btn) btn.disabled = true;
   let id = f.id, res;
   if (id) res = await sb.from('imoveis').update(payload).eq('id', id);
   else { res = await sb.from('imoveis').insert(Object.assign({ agregado_id: S.ag.id }, payload)).select('id').single(); if (res.data) id = res.data.id; }
-  if (res.error) { if (btn) btn.disabled = false; if (/cpcv/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_cpcv.sql no Supabase.'); if (/imi_titulares/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_titulares.sql no Supabase.'); if (/vpt|imi_|municipio|artigo_matricial|habitacao/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_imi.sql no Supabase.'); if (/gestora/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_gestao.sql no Supabase.'); if (/seguro_ids/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_seguros.sql no Supabase.'); return falha(/imoveis|relation|schema cache/i.test(res.error.message || '') ? 'Falta correr o ficheiro sql/imoveis.sql no Supabase.' : (res.error.message || 'Não consegui guardar.')); }
+  if (res.error) { if (btn) btn.disabled = false; if (/valor_compra|custos_compra|area_m2|tipo_imovel|quota_pct|valor_mercado/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_rentabilidade.sql no Supabase.'); if (/cpcv/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_cpcv.sql no Supabase.'); if (/imi_titulares/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_titulares.sql no Supabase.'); if (/vpt|imi_|municipio|artigo_matricial|habitacao/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_imi.sql no Supabase.'); if (/gestora/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_gestao.sql no Supabase.'); if (/seguro_ids/i.test(res.error.message || '')) return falha('Falta correr o ficheiro sql/imoveis_seguros.sql no Supabase.'); return falha(/imoveis|relation|schema cache/i.test(res.error.message || '') ? 'Falta correr o ficheiro sql/imoveis.sql no Supabase.' : (res.error.message || 'Não consegui guardar.')); }
   if (f.novoContrato && id) {
     try {
       const p = await prepararAnexo(f.novoContrato);
@@ -4006,7 +4220,7 @@ function render() {
   const desk = isDesk();
   const scrolls = {};
   appEl.querySelectorAll('[data-scroll]').forEach(e => { scrolls[e.dataset.scroll] = e.scrollTop; });
-  lerCamposForm(); lerFormDoc();
+  lerCamposForm(); lerFormDoc(); lerCalc();
   const manter = render.manterScroll || desk;
   const reset = render.reset || [];
   render.manterScroll = false; render.reset = [];
@@ -4674,14 +4888,17 @@ const A = {
   },
   calendarioSeguro: (el) => { const s = S.seguros.find(x => x.id === el.dataset.id); if (s) descarregarIcs([s], 'seguro-' + norm(s.nome).replace(/[^a-z0-9]+/g, '-')); },
   irImoveis: () => { S.tab = 'creditos'; S.contrAba = 'imoveis'; render.reset = ['creditos', 'm-creditos']; render(); },
+  abrirCalc: (el) => { abrirCalc(el.dataset.id ? S.imoveis.find(x => x.id === el.dataset.id) : null).catch(erro); },
+  fecharCalc: () => { S.calc = null; render.reset = ['credform', 'm-creditos']; render(); },
   novoImovel: () => {
     if (!podeEscrever()) return;
+    S.calc = null;
     S.imoForm = { fid: String(Math.random()), renovacao_auto: true, atualiza_renda: true, dia_pagamento: 8, ativo: true };
     S.tab = 'creditos'; S.contrAba = 'imoveis'; render.reset = ['credform', 'm-creditos']; render();
   },
   editarImovel: (el) => {
     const i = S.imoveis.find(x => x.id === el.dataset.id); if (!i || !podeEscrever()) return;
-    S.imoForm = Object.assign({ fid: String(Math.random()) }, i);
+    S.calc = null; S.imoForm = Object.assign({ fid: String(Math.random()) }, i);
     S.tab = 'creditos'; S.contrAba = 'imoveis'; render.reset = ['credform', 'm-creditos']; render();
   },
   fecharImovel: () => { S.imoForm = null; render(); },
@@ -4881,6 +5098,7 @@ const A = {
 const CHG = {
   recLigar: (el) => { if (el.value) alterarRecebimento(el.dataset.id, { estado: 'ligado', documento: el.value }); },
   repetir: (el) => { if (S.form) S.form.repetir = el.checked; },
+  calcIm: (el) => { const i = S.imoveis.find(x => x.id === el.value); const c = novaCalc(i || null); if (!i && S.calc) ['preco', 'custos', 'renda', 'area', 'municipio'].forEach(k => { c[k] = S.calc[k]; }); S.calc = c; render.manterScroll = true; render(); },
   fsSel: (el) => { const F = fsEstado(); if (el.checked) F.sel.add(el.dataset.id); else F.sel.delete(el.dataset.id); F.prep = null; F.aMarcar = null; render.manterScroll = true; render(); },
   impCol: async (el) => {
     const im = S.imp; im.col = im.col || { linha: -1, data: -1, desc: -1, deb: -1, cred: -1, mont: -1, dc: -1 };
@@ -5000,6 +5218,12 @@ sb.auth.onAuthStateChange(async (evento, session) => {
 });
 
 document.addEventListener('input', (ev) => { if (ev.target && ev.target.id === 'fValor' && S.form) aoEscreverValor(ev.target); });
+document.addEventListener('input', (ev) => {
+  const t = ev.target; if (!t || !t.dataset || !t.dataset.calc || !S.calc) return;
+  lerCalc();
+  if (t.dataset.calc === 'municipio' || t.dataset.calc === 'tipo') { clearTimeout(S.calcT); S.calcT = setTimeout(() => calcConcelho(), 350); }
+  const el = document.getElementById('calcRes'); if (el) el.innerHTML = vResCalc();
+});
 
 /* créditos: simulação de amortização, pré-visualização e envio do formulário */
 document.addEventListener('input', (ev) => {
@@ -5054,6 +5278,9 @@ document.addEventListener('input', (ev) => {
     const f = S.imoForm, pv = document.getElementById('imGPrev');
     const v = comissaoGestao({ renda: numPt(String(f.renda || '')), gestora_nome: 'x', gestora_comissao: numPt(String(f.gestora_comissao || '')), gestora_iva: f.gestora_iva });
     if (pv) pv.innerHTML = v > 0 ? 'Comissão: ' + eur(v) + ' por mês · ' + eur(v * 12) + ' por ano' : 'Indica a comissão para ver quanto paga por mês.';
+  }
+  if (['imCompra', 'imCustC', 'imArea', 'imTipoI', 'imQuota', 'imMerc', 'imRenda', 'imCond', 'imOut', 'imMun', 'imVpt', 'imTaxa', 'imImi', 'imGCom'].includes(t.id) && S.imoForm) {
+    const pv = document.getElementById('imRentPrev'); if (pv) pv.innerHTML = textoRentPrev(S.imoForm);
   }
   if (['imVpt', 'imMun', 'imTaxa', 'imImi'].includes(t.id) && S.imoForm) {
     const pv = document.getElementById('imImiPrev'); if (pv) pv.innerHTML = textoImiPrev(S.imoForm);
