@@ -248,7 +248,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.48';
+const VERSAO = 'v1.49';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -3762,7 +3762,7 @@ function vFaturacaoLado() {
    (Mail, WhatsApp…) e ficam marcadas como enviadas.
    ===================================================================== */
 function fsEstado() {
-  if (!S.fs) { const h = new Date(); S.fs = { mes: new Date(h.getFullYear(), h.getMonth() - (h.getDate() <= 15 ? 1 : 0), 1), lista: null, semAnexo: [], env: {}, sel: new Set(), filtro: 'falta', prep: null, aMarcar: null, semTabela: false, ocupado: false }; }
+  if (!S.fs) { const h = new Date(); S.fs = { mes: new Date(h.getFullYear(), h.getMonth() - (h.getDate() <= 15 ? 1 : 0), 1), lista: null, semAnexo: [], env: {}, sel: new Set(), filtro: 'falta', prep: null, aMarcar: null, semTabela: false, ocupado: false, modo: 'mes', falta: null, fcat: null }; }
   return S.fs;
 }
 function fsNome(x) {
@@ -3801,7 +3801,7 @@ async function carregarFaturasEnv() {
     if (!S.ag || ag !== S.ag.id || m !== F.mes) return;
     const comAnexo = new Set(an.map(a => a.despesa_id));
     F.lista = an.map(a => ({ a, d: porId[a.despesa_id] })).filter(x => x.d).sort((x, y) => x.d.data < y.d.data ? -1 : x.d.data > y.d.data ? 1 : 0);
-    F.semAnexo = desp.filter(d => !comAnexo.has(d.id));
+    F.semAnexo = desp.filter(d => !comAnexo.has(d.id) && !d.sem_fatura);
     F.env = env; F.semTabela = semTabela;
     const existe = new Set(an.map(a => a.id));
     F.sel = new Set([...F.sel].filter(id => existe.has(id)));
@@ -3809,9 +3809,80 @@ async function carregarFaturasEnv() {
 }
 function fsVisiveis() { const F = fsEstado(); return (F.lista || []).filter(x => F.filtro === 'todas' || !F.env[x.a.id]); }
 function fsRecarregar() {
-  const F = fsEstado(); F.lista = null; F.prep = null; F.aMarcar = null;
+  const F = fsEstado(); F.lista = null; F.prep = null; F.aMarcar = null; F.falta = null;
   render.manterScroll = true; render();
-  carregarFaturasEnv().then(() => { if (S.contrAba === 'faturas') { render.manterScroll = true; render(); } }).catch(erro);
+  (F.modo === 'falta' ? carregarEmFalta() : carregarFaturasEnv()).then(() => { if (S.contrAba === 'faturas') { render.manterScroll = true; render(); } }).catch(erro);
+}
+
+/* «Em falta» (v1.49): despesas sem fatura anexada de todos os meses; as que não levam fatura
+   marcam-se «Não precisa de fatura» (coluna despesas.sem_fatura, sql/despesas_sem_fatura.sql). */
+async function carregarEmFalta() {
+  const F = fsEstado(), ag = S.ag.id, todas = async (q) => {
+    const out = [];
+    for (let i = 0; ; i += 1000) { const r = await q().range(i, i + 999); if (r.error) throw r.error; out.push(...(r.data || [])); if ((r.data || []).length < 1000) return out; }
+  };
+  let semCol = false, desp;
+  try { desp = await todas(() => sb.from('despesas').select('id,data,valor,descricao,categoria_id,subcategoria_id,nif_vendedor,sem_fatura').eq('agregado_id', ag).order('data', { ascending: false }).order('id')); }
+  catch (e) {
+    if (!/sem_fatura/i.test(e.message || '')) throw e;
+    semCol = true;
+    desp = await todas(() => sb.from('despesas').select('id,data,valor,descricao,categoria_id,subcategoria_id,nif_vendedor').eq('agregado_id', ag).order('data', { ascending: false }).order('id'));
+  }
+  const an = await todas(() => sb.from('anexos').select('despesa_id').eq('agregado_id', ag).order('id'));
+  if (!S.ag || S.ag.id !== ag) return;
+  const com = new Set(an.map(a => a.despesa_id));
+  F.falta = { lista: desp.filter(d => !com.has(d.id)), semCol };
+  if (F.fcat && !F.falta.lista.some(d => !d.sem_fatura && d.categoria_id === F.fcat)) F.fcat = null;
+}
+
+function vEmFalta(topo, modos) {
+  const F = fsEstado();
+  if (!F.falta) return `<div class="stack">${topo}${modos}<div class="card row" style="gap:12px"><span class="spin" aria-hidden="true"></span><span>A procurar as despesas sem fatura…</span></div></div>`;
+  const precisa = F.falta.lista.filter(d => !d.sem_fatura), naoPrecisa = F.falta.lista.filter(d => d.sem_fatura);
+  const vis = F.fcat ? precisa.filter(d => d.categoria_id === F.fcat) : precisa;
+  const pode = podeEscrever() && !F.falta.semCol;
+  const porCat = {};
+  precisa.forEach(d => { porCat[d.categoria_id] = (porCat[d.categoria_id] || 0) + 1; });
+  const chips = Object.keys(porCat).length > 1 ? `<div class="chips">${Object.entries(porCat).sort((a, b) => b[1] - a[1]).map(([id, n]) => {
+    const c = catById(id) || { nome: 'Sem categoria', cor: '#8B7D72' }, on = F.fcat === id;
+    return `<button class="chip sm" data-act="fsCat" data-id="${esc(id)}" aria-pressed="${on}" style="${on ? `background:${c.cor};border-color:${c.cor};color:#fff` : ''}"><span style="color:${on ? '#fff' : c.cor};display:flex">${ico(iconeDe(c.nome), 15)}</span>${esc(c.nome)} · ${n}</button>`;
+  }).join('')}</div>` : '';
+  const aviso = F.falta.semCol ? `<div class="card small">${ico('alert', 16)} ${isAdmin() ? 'Para poderes marcar «Não precisa de fatura», corre uma vez o sql/despesas_sem_fatura.sql no Supabase.' : 'Falta o administrador correr o sql/despesas_sem_fatura.sql.'}</div>` : '';
+  const linha = (d, sem) => `<div class="row between" style="gap:8px;padding:6px 0">
+      <span class="grow" style="min-width:0;display:flex;flex-direction:column;gap:1px"><span class="ellip" style="font-weight:600">${esc(fsNome({ d }))}</span>
+        <span class="muted small ellip">${esc(dataCurta(d.data))} · ${esc((catById(d.categoria_id) || {}).nome || '')}</span>
+        ${podeEscrever() ? `<span class="row" style="gap:14px">${sem ? '' : `<button class="link small" data-act="entEditar" data-id="${d.id}">Anexar</button>`}${pode ? `<button class="link small" data-act="fsSemFat" data-id="${d.id}" data-v="${sem ? 0 : 1}">${sem ? 'Precisa de fatura' : 'Não precisa'}</button>` : ''}</span>` : ''}</span>
+      <b style="white-space:nowrap">${eur(d.valor)}</b></div>`;
+  let html = '', mes = null;
+  vis.forEach(d => {
+    const m = d.data.slice(0, 7);
+    if (m !== mes) { if (mes) html += '</div>'; mes = m; const [y, mm] = m.split('-').map(Number); html += `<div class="dayhead">${esc(mesLabel(new Date(y, mm - 1, 1)))}</div><div class="card" style="padding:6px 16px">`; }
+    html += linha(d, false);
+  });
+  if (mes) html += '</div>';
+  const tot = vis.reduce((s, d) => s + Number(d.valor), 0);
+  const cNome = F.fcat ? (catById(F.fcat) || {}).nome || 'esta categoria' : '';
+  return `<div class="stack">${topo}${modos}${aviso}
+    <div class="hero"><span class="sub">${F.fcat ? 'Sem fatura em ' + esc(cNome) : 'Despesas sem fatura'}</span><span class="big">${vis.length}</span>
+      <div class="metricas">${metrica('Valor', eur(tot))}${metrica('Não precisam', String(naoPrecisa.length))}</div></div>
+    ${chips}
+    ${F.fcat && pode && vis.length ? `<button class="btn sec" data-act="fsSemFatCat">${ico('check', 18)} ${vis.length === 1 ? 'Marcar esta' : 'Marcar as ' + vis.length + ' de ' + esc(cNome)} como «não precisa»</button>` : ''}
+    ${vis.length ? html : `<div class="card row" style="gap:10px">${ico('check', 20)}<span>Todas as despesas têm fatura${naoPrecisa.length ? ' (ou não precisam)' : ''}.</span></div>`}
+    ${naoPrecisa.length ? `<details class="card"><summary><b>Não precisam de fatura</b> <span class="muted small">${naoPrecisa.length}</span></summary><div style="margin-top:6px">${naoPrecisa.map(d => linha(d, true)).join('')}</div></details>` : ''}
+    <div class="muted small">Quando fotografas uma fatura com o atalho, o Mac junta-a à despesa do banco com o mesmo valor e ela sai desta lista.</div></div>`;
+}
+
+async function fsMarcarSemFatura(ids, v) {
+  if (!ids.length || !podeEscrever()) return;
+  for (let i = 0; i < ids.length; i += 100) {
+    const r = await sb.from('despesas').update({ sem_fatura: v }).in('id', ids.slice(i, i + 100)).eq('agregado_id', S.ag.id);
+    if (r.error) return erro(r.error);
+  }
+  const F = fsEstado(), set = new Set(ids);
+  (F.falta ? F.falta.lista : []).forEach(d => { if (set.has(d.id)) d.sem_fatura = v; });
+  if (F.fcat && !F.falta.lista.some(d => !d.sem_fatura && d.categoria_id === F.fcat)) F.fcat = null;
+  toast(v ? (ids.length === 1 ? 'Fica em «Não precisam de fatura»' : ids.length + ' ficam em «Não precisam de fatura»') : 'Voltou à lista');
+  render.manterScroll = true; render();
 }
 
 function fsAcoes() {
@@ -3833,11 +3904,15 @@ function fsAcoes() {
 function vFaturas(desk) {
   const F = fsEstado();
   const topo = `<div class="row between"><div><div class="muted">${esc(S.ag.nome)}</div><h1>Contratos</h1></div></div>${abasContratos()}`;
+  const modos = `<div class="seg" role="tablist">
+    <button data-act="fsModo" data-m="mes" class="${F.modo === 'mes' ? 'on' : ''}" role="tab" aria-selected="${F.modo === 'mes'}">Enviar por mês</button>
+    <button data-act="fsModo" data-m="falta" class="${F.modo === 'falta' ? 'on' : ''}" role="tab" aria-selected="${F.modo === 'falta'}">Em falta${F.falta ? ' · ' + F.falta.lista.filter(d => !d.sem_fatura).length : ''}</button></div>`;
+  if (F.modo === 'falta') return vEmFalta(topo, modos);
   const cab = `<div class="row between">
     <button class="iconbtn" data-act="fsMes" data-d="-1" aria-label="Mês anterior">${ICON.esq}</button>
     <div style="text-align:center"><div class="muted">Faturas para a contabilidade</div><div class="h1">${esc(mesLabel(F.mes))}</div></div>
     <button class="iconbtn" data-act="fsMes" data-d="1" aria-label="Mês seguinte">${ICON.dir}</button></div>`;
-  if (!F.lista) return `<div class="stack">${topo}${cab}<div class="card row" style="gap:12px"><span class="spin" aria-hidden="true"></span><span>A juntar as faturas…</span></div></div>`;
+  if (!F.lista) return `<div class="stack">${topo}${modos}${cab}<div class="card row" style="gap:12px"><span class="spin" aria-hidden="true"></span><span>A juntar as faturas…</span></div></div>`;
   const vis = fsVisiveis(), nEnv = F.lista.filter(x => F.env[x.a.id]).length, nFalta = F.lista.length - nEnv;
   const filtro = `<div class="seg" role="tablist">
     <button data-act="fsFiltro" data-f="falta" class="${F.filtro === 'falta' ? 'on' : ''}" role="tab" aria-selected="${F.filtro === 'falta'}">Por enviar · ${nFalta}</button>
@@ -3859,7 +3934,7 @@ function vFaturas(desk) {
   const sem = F.semAnexo.length ? `<details class="card"><summary><b>Despesas sem fatura anexada</b> <span class="muted small">${F.semAnexo.length}</span></summary>
     <div class="stack" style="margin-top:10px;gap:6px">${F.semAnexo.map(d => `<div class="row between" style="gap:8px"><span class="ellip">${esc(dataCurta(d.data))} · ${esc(fsNome({ d }))}</span><span class="row" style="gap:10px;flex:none"><b>${eur(d.valor)}</b>${podeEscrever() ? `<button class="link small" data-act="entEditar" data-id="${d.id}">Anexar</button>` : ''}</span></div>`).join('')}</div></details>` : '';
   const todasSel = vis.length && vis.every(x => F.sel.has(x.a.id));
-  return `<div class="stack">${topo}${cab}${aviso}${filtro}
+  return `<div class="stack">${topo}${modos}${cab}${aviso}${filtro}
     ${vis.length ? `<div class="row between"><button class="link small" data-act="fsTodas">${todasSel ? 'Tirar todas' : `Escolher todas (${vis.length})`}</button>${F.sel.size ? `<span class="muted small">${F.sel.size} escolhida${F.sel.size === 1 ? '' : 's'}</span>` : ''}</div>` : ''}
     ${desk ? '' : fsAcoes()}${vazio}${linhas}${sem}</div>`;
 }
@@ -3870,7 +3945,8 @@ function vFaturasLado() {
       <span class="muted">Aqui estão as faturas (PDF ou fotografia) anexadas às despesas da empresa, mês a mês, venham do email ou da câmara.</span>
       <span class="muted">Escolhe as que queres, carrega em <b>Preparar para enviar</b> e depois em <b>Partilhar</b>. No iPhone e no Mac abre a folha de partilha (Mail, WhatsApp…); noutros browsers os ficheiros são descarregados.</span>
       <span class="muted">Depois de enviares, marca-as como enviadas: deixam de aparecer em «Por enviar».</span>
-      <span class="muted">As faturas que chegam por email só aparecem aqui depois de confirmadas em «Faturas recebidas».</span></div>`;
+      <span class="muted">As faturas que chegam por email só aparecem aqui depois de confirmadas em «Faturas recebidas».</span>
+      <span class="muted"><b>Em falta</b> mostra as despesas sem fatura de todos os meses. As que não levam fatura (comissões e impostos do banco, prestações, transferências) marcam-se «Não precisa»; escolhe uma categoria para as marcar todas de uma vez.</span></div>`;
 }
 
 async function fsPreparar() {
@@ -4863,6 +4939,11 @@ const A = {
     if (el.dataset.a === 'faturas') fsRecarregar();
     if (el.dataset.a === 'faturacao' && !S.fat) carregarFaturacao().then(() => { if (S.contrAba === 'faturacao') { render.manterScroll = true; render(); } });
     if (el.dataset.a === 'subscricoes') carregarSubscricoes().then(() => { if (S.contrAba === 'subscricoes') { render.manterScroll = true; render(); } }).catch(e => console.warn(e)); },
+  fsModo: (el) => { const F = fsEstado(); F.modo = el.dataset.m; F.sel.clear(); F.prep = null; F.aMarcar = null; render.reset = ['creditos', 'm-creditos']; fsRecarregar(); },
+  fsCat: (el) => { const F = fsEstado(); F.fcat = F.fcat === el.dataset.id ? null : el.dataset.id; render.manterScroll = true; render(); },
+  fsSemFat: (el) => { fsMarcarSemFatura([el.dataset.id], el.dataset.v === '1').catch(erro); },
+  fsSemFatCat: () => { const F = fsEstado(); if (!F.falta || !F.fcat) return; const ids = F.falta.lista.filter(d => !d.sem_fatura && d.categoria_id === F.fcat).map(d => d.id);
+    const c = catById(F.fcat) || {}; if (!confirm('Marcar as ' + ids.length + ' despesas de ' + (c.nome || 'esta categoria') + ' como «não precisa de fatura»?')) return; fsMarcarSemFatura(ids, true).catch(erro); },
   fsMes: (el) => { const F = fsEstado(); F.mes = new Date(F.mes.getFullYear(), F.mes.getMonth() + Number(el.dataset.d), 1); F.sel.clear(); render.reset = ['creditos', 'm-creditos']; fsRecarregar(); },
   fsFiltro: (el) => { const F = fsEstado(); F.filtro = el.dataset.f; F.sel = new Set([...F.sel].filter(id => fsVisiveis().some(x => x.a.id === id))); F.prep = null; render.manterScroll = true; render(); },
   fsTodas: () => { const F = fsEstado(), vis = fsVisiveis(); if (vis.length && vis.every(x => F.sel.has(x.a.id))) vis.forEach(x => F.sel.delete(x.a.id)); else vis.forEach(x => F.sel.add(x.a.id)); F.prep = null; F.aMarcar = null; render.manterScroll = true; render(); },
