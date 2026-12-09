@@ -248,7 +248,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.49';
+const VERSAO = 'v1.50';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -296,7 +296,7 @@ function temResidual(c) { const m = modalidade(c); return m !== 'renting' && (c.
 function fimContrato(c) { if (!c.data_fim) return null; const [y, m] = String(c.data_fim).split('-').map(Number); return y && m ? new Date(y, m, 0, 23, 59) : null; }
 const IRS = { gerais: 'Despesas gerais familiares', saude: 'Saúde', educacao: 'Educação', habitacao: 'Habitação', nenhuma: 'Sem dedução' };
 const PERFIS = { admin: 'Admin', membro: 'Membro', leitura: 'Leitura' };
-const METODOS = { NUM: 'Numerário', MBS: 'MB Santander', MBR: 'MB Revolut', CMB: 'Outro cartão multibanco', CR: 'Cartão refeição', TB: 'Transferência bancária', DD: 'Débito direto', EMP: 'Empresa' };
+const METODOS = { NUM: 'Numerário', MBS: 'MB Santander', MBR: 'MB Revolut', CMB: 'Outro cartão multibanco', CR: 'Cartão refeição', TB: 'Transferência bancária', MBW: 'MB WAY', DD: 'Débito direto', EMP: 'Empresa' };
 function ultimoMetodo() { try { const m = localStorage.getItem('dc_metodo'); return METODOS[m] ? m : ''; } catch (e) { return ''; } }
 const PALETA = ['#7A8B6F', '#C0913A', '#B8734E', '#5F7A8A', '#8A6F8F', '#A65D5D', '#4F8A85', '#6E7F4A', '#8B6A4F', '#5E5048'];
 const CORES_AVATAR = ['#5E5048', '#B8734E', '#7A8B6F', '#5F7A8A', '#8A6F8F'];
@@ -392,6 +392,7 @@ const P = {
   timer: '<circle cx="12" cy="14" r="8"/><path d="M12 10v4l2 2M10 2h4"/>',
   dumbbell: '<path d="M6 7v10M18 7v10M3 9v6M21 9v6M6 12h12"/>',
   medal: '<circle cx="12" cy="15" r="6"/><path d="M8 2l2.5 7.5M16 2l-2.5 7.5"/>',
+  phone: '<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/>',
   cash: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/>',
   card: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M6 15h4"/>',
   transfer: '<path d="M4 7h16l-3-3M20 7l-3 3"/><path d="M20 17H4l3 3M4 17l3-3"/>',
@@ -432,8 +433,8 @@ const ICON_REGRAS = [
 ];
 function iconeDe(nome) { const n = norm(nome); const r = ICON_REGRAS.find(x => n.includes(x[0])); return r ? r[1] : 'tag'; }
 /* nome nos botões (os outros mostram a sigla) */
-const METODO_BOTAO = { MBS: 'Santander', MBR: 'Revolut' };
-const ICON_METODO = { NUM: 'cash', MBS: 'card', MBR: 'card', CMB: 'card', CR: 'utensils', TB: 'transfer', DD: 'repeat', EMP: 'brief' };
+const METODO_BOTAO = { MBS: 'Santander', MBR: 'Revolut', MBW: 'MB WAY' };
+const ICON_METODO = { NUM: 'cash', MBS: 'card', MBR: 'card', CMB: 'card', CR: 'utensils', TB: 'transfer', MBW: 'phone', DD: 'repeat', EMP: 'brief' };
 function pathCasa() { return S.ag.id + '/casa.jpg'; }
 function pathMembro(uid) { return S.ag.id + '/membros/' + uid + '.jpg'; }
 function fotoCasa() { return S.ag && S.ag.foto_em ? S.fotos[pathCasa()] : null; }
@@ -1132,7 +1133,8 @@ function metodoMov(s) {
   const n = norm(s);
   if (/\bdd\b|deb\.? ?dir|debito direto|cobranca/.test(n)) return 'DD';
   if (/levant|\batm\b/.test(n)) return 'NUM';
-  if (/\btrf\b|transf|mb ?way|sepa/.test(n)) return 'TB';
+  if (/mb ?way/.test(n)) return 'MBW';
+  if (/\btrf\b|transf|sepa/.test(n)) return 'TB';
   if (/compra|\bpos\b|\btpa\b|cartao|visa|mastercard|maestro|contactless/.test(n)) return 'CMB';
   return null;
 }
@@ -1966,7 +1968,7 @@ const TIPOS_SEGURO = {
   automovel: ['Automóvel', 'car'], saude: ['Saúde', 'steth'], outro: ['Outro', 'shield']
 };
 const PERIODOS = { mensal: ['Mensal', 1], trimestral: ['Trimestral', 3], semestral: ['Semestral', 6], anual: ['Anual', 12] };
-const PAGAMENTOS = { DD: 'Débito direto', TB: 'Transferência', MB: 'Referência Multibanco', CMB: 'Cartão', outro: 'Outro' };
+const PAGAMENTOS = { DD: 'Débito direto', TB: 'Transferência', MBW: 'MB WAY', MB: 'Referência Multibanco', CMB: 'Cartão', outro: 'Outro' };
 
 async function carregarSeguros() {
   const { data, error } = await sb.from('seguros').select('*').eq('agregado_id', S.ag.id).order('criado_em');
