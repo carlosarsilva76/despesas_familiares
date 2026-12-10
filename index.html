@@ -248,7 +248,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.50';
+const VERSAO = 'v1.52';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -1591,7 +1591,7 @@ function vEntrada() {
         <button class="btn sec" style="flex:1" data-act="entIgnorar" data-i="${i}">Não é despesa</button>
       </div>
     </div>`;
-  const EST = { lancado: 'Lançada', junto: 'Junta a despesa', ignorado: 'Não é despesa' };
+  const EST = { lancado: 'Lançada', junto: 'Junta a despesa', ignorado: 'Não é despesa', emitido: 'Emitida pela empresa', seguro: 'Junto ao seguro' };
   return `<div class="stack">${topo}
     <span class="muted small">Faturas que chegaram pelo email ou pelo atalho do iPhone. As que têm o QR da AT e são de lojas conhecidas entram sozinhas; estas precisam de ti.</span>
     ${e.docs.length ? e.docs.map(cartao).join('') : `<div class="card empty">${ico('check', 28)}<b>Nada por confirmar</b><span class="muted">Quando chegar uma fatura que a app não consiga lançar sozinha, aparece aqui.</span></div>`}
@@ -1974,6 +1974,10 @@ async function carregarSeguros() {
   const { data, error } = await sb.from('seguros').select('*').eq('agregado_id', S.ag.id).order('criado_em');
   if (error) { S.seguros = []; S.segErro = /seguros|relation|schema cache|does not exist/i.test(error.message || '') ? 'tabela' : (error.message || 'erro'); return; }
   S.segErro = null; S.seguros = data || [];
+  /* avisos de débito, recibos e condições que o automatismo juntou a cada seguro (v1.52) */
+  const dd = await sb.from('seguro_documentos').select('id, seguro_id, tipo, descricao, data, valor, path').eq('agregado_id', S.ag.id).order('data', { ascending: false }).order('criado_em', { ascending: false }).limit(1000);
+  S.segDocs = {};
+  if (!dd.error) (dd.data || []).forEach(x => { (S.segDocs[x.seguro_id] = S.segDocs[x.seguro_id] || []).push(x); });
 }
 
 function hoje0() { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
@@ -2120,11 +2124,21 @@ function cartaoSeguro(s) {
        s.ultimo_pagamento ? ico('check', 14) + ' Último pagamento visto no extrato: ' + esc(dataTxt(dataDe(s.ultimo_pagamento))) : '', s.mediador ? ico('mail', 14) + ' ' + esc(s.mediador) : '']
        .filter(Boolean).map(x => `<div class="muted small row" style="gap:6px">${x}</div>`).join('')}
     ${al.map(a => `<div class="small seg-al n${a[0]}">${ico('alert', 14)}<span>${a[1]}</span></div>`).join('')}
+    ${docsSeguro(s)}
     <div class="row" style="gap:14px;flex-wrap:wrap">
       ${s.apolice_path ? `<button class="link" data-act="verApolice" data-id="${s.id}">${ico('file', 15)} Ver apólice</button>` : ''}
       ${r.prox ? `<button class="link" data-act="calendarioSeguro" data-id="${s.id}">${ico('calendar', 15)} Lembrete no calendário</button>` : ''}
     </div>
   </div>`;
+}
+
+function docsSeguro(s) {
+  const l = (S.segDocs && S.segDocs[s.id]) || [];
+  if (!l.length) return '';
+  const linha = x => `<div class="row between small" style="gap:8px"><span class="ellip">${esc(x.data ? dataCurta(x.data) : '')}${x.data ? ' · ' : ''}${esc(x.descricao || 'Documento')}</span>
+    <button class="link small" style="flex:none" data-act="entVerT" data-p="${esc(x.path)}">Ver</button></div>`;
+  return `<details class="seg-docs"><summary class="small"><b>Documentos</b> <span class="muted">${l.length}${l[0].data ? ' · último a ' + esc(dataCurta(l[0].data)) : ''}</span></summary>
+    <div class="stack" style="gap:6px;margin-top:8px">${l.slice(0, 40).map(linha).join('')}</div></details>`;
 }
 
 function vSeguroLado() {
@@ -3623,14 +3637,17 @@ async function carregarFaturacao() {
   if (!eEmpresa()) return;
   const id = S.ag.id, h = new Date(), d0 = new Date(h.getFullYear(), h.getMonth() - 18, 1);
   const desde = d0.getFullYear() + '-' + pad(d0.getMonth() + 1) + '-01';
-  const [d, r, m] = await Promise.all([
+  const [d, r, m, pdf] = await Promise.all([
     sb.from('faturacao').select('toc_id, tipo, numero, data, cliente, nif, total, faturas, anulado, atualizado_em').eq('agregado_id', id).gte('data', desde).order('data', { ascending: false }).limit(5000),
     sb.from('recebimentos').select('id, data, valor, descricao, estado, documento, nota').eq('agregado_id', id).gte('data', desde).order('data', { ascending: false }).limit(5000),
-    sb.from('movimentos').select('data, valor').eq('agregado_id', id).eq('estado', 'ignorado').gte('data', desde).limit(5000)]);
+    sb.from('movimentos').select('data, valor').eq('agregado_id', id).eq('estado', 'ignorado').gte('data', desde).limit(5000),
+    sb.from('documentos_entrada').select('id, numero, data, valor, emitente, path, criado_em').eq('agregado_id', id).eq('estado', 'emitido').order('data', { ascending: false }).limit(1000)]);
   if (!S.ag || S.ag.id !== id) return;
   const e = d.error || r.error;
   if (e) { console.warn(e); S.fat = { erro: /does not exist|could not find|42P01|PGRST20/i.test((e.message || '') + ' ' + (e.code || '')) ? 'tabela' : 'outro', docs: [], recs: [], v: 0 }; return; }
-  S.fat = { docs: d.data || [], recs: r.data || [], fora: m.error ? [] : (m.data || []), v: 1 };
+  const pdfs = pdf.error ? [] : (pdf.data || []), pdfPor = {};
+  pdfs.forEach(x => { if (x.numero && !pdfPor[x.numero]) pdfPor[x.numero] = x.path; });
+  S.fat = { docs: d.data || [], recs: r.data || [], fora: m.error ? [] : (m.data || []), pdfs, pdfPor, v: 1 };
 }
 
 /* liga cada entrada do banco a um documento do TOConline (mesmo valor, data próxima, nome do cliente no descritivo) */
@@ -3696,6 +3713,10 @@ function cruzarFaturacao() {
   return r;
 }
 
+function botaoPdf(numero) {
+  const p = S.fat && S.fat.pdfPor && S.fat.pdfPor[numero];
+  return p ? ` <button class="link small" data-act="entVerT" data-p="${esc(p)}">${ico('file', 13)} PDF</button>` : '';
+}
 function docTxt(d) { return d.numero + (d.cliente ? ' · ' + d.cliente : ''); }
 
 function cartaoRecebimento(x, modo, livres) {
@@ -3709,7 +3730,7 @@ function cartaoRecebimento(x, modo, livres) {
         ${opc ? `<select class="input" style="flex:1;min-width:180px" data-chg="recLigar" data-id="${r.id}" aria-label="Ligar ${esc(r.descricao)} a um documento"><option value="">Já tem fatura? Escolhe-a…</option>${opc}</select>` : ''}
         <button class="link small" data-act="recIgnorar" data-id="${r.id}">Não precisa de fatura (ex.: entre contas)</button></div>` : '');
   } else if (modo === 'faturado') {
-    corpo = `<div class="small">${ico('check', 13)} ${esc(docTxt(x.d))} <span class="muted">· ${esc(dataCurta(x.d.data))}${x.manual ? ' · ligado à mão' : ''}${x.parte ? ' · paga em ' + x.parte + ' transferências' : ''}</span></div>${pode && x.manual ? `<button class="link small" data-act="recRepor" data-id="${r.id}">Desligar</button>` : ''}`;
+    corpo = `<div class="small">${ico('check', 13)} ${esc(docTxt(x.d))} <span class="muted">· ${esc(dataCurta(x.d.data))}${x.manual ? ' · ligado à mão' : ''}${x.parte ? ' · paga em ' + x.parte + ' transferências' : ''}</span>${botaoPdf(x.d.numero)}</div>${pode && x.manual ? `<button class="link small" data-act="recRepor" data-id="${r.id}">Desligar</button>` : ''}`;
   } else if (modo === 'ignorado') {
     corpo = x.auto ? `<div class="small muted">${ico('transfer', 13)} Entre contas: saiu o mesmo valor de outra conta da empresa</div>` : pode ? `<button class="link small" data-act="recRepor" data-id="${r.id}">Repor</button>` : '';
   }
@@ -3740,9 +3761,13 @@ function vFaturacao(desk) {
       : F.recs.length && F.docs.length ? `<div class="card row" style="gap:10px">${ico('check', 20)}<span>Todas as entradas do banco têm fatura.</span></div>` : ''}
     ${c.porReceber.length ? secao('Faturas por receber', 'Faturas emitidas que ainda não apareceram no banco (nem têm recibo). Importa o extrato mais recente para confirmar.', c.porReceber.map(x => `<div class="card stack" style="gap:4px">
       <div class="row between" style="gap:8px;align-items:baseline"><b class="ellip">${esc(x.d.cliente || x.d.numero)}</b><b style="white-space:nowrap">${eur(x.falta)}</b></div>
-      <div class="muted small">${esc(x.d.numero)} · ${esc(dataCurta(x.d.data))}${Math.abs(x.falta - x.d.total) > 0.009 ? ' · total ' + esc(eurFmt.format(Number(x.d.total))) : ''}</div></div>`).join('')) : ''}
+      <div class="muted small">${esc(x.d.numero)} · ${esc(dataCurta(x.d.data))}${Math.abs(x.falta - x.d.total) > 0.009 ? ' · total ' + esc(eurFmt.format(Number(x.d.total))) : ''}${botaoPdf(x.d.numero)}</div></div>`).join('')) : ''}
     ${c.faturados.length ? `<details class="card"><summary><b>Já faturado</b> <span class="muted small">${c.faturados.length}</span></summary><div class="stack" style="margin-top:10px">${c.faturados.slice(0, 150).map(x => cartaoRecebimento(x, 'faturado')).join('')}</div></details>` : ''}
     ${c.ignorados.length ? `<details class="card"><summary><b>Não precisam de fatura (entre contas e outros)</b> <span class="muted small">${c.ignorados.length}</span></summary><div class="stack" style="margin-top:10px">${c.ignorados.map(x => cartaoRecebimento(x, 'ignorado')).join('')}</div></details>` : ''}
+    ${F.pdfs && F.pdfs.length ? `<details class="card"><summary><b>Faturas emitidas (PDF)</b> <span class="muted small">${F.pdfs.length}</span></summary>
+      <div class="muted small" style="margin-top:6px">PDFs de faturas e recibos da empresa que chegaram pelo atalho, email ou pasta. Ficam aqui, não nas despesas.</div>
+      <div class="stack" style="gap:8px;margin-top:10px">${F.pdfs.map(x => `<div class="row between small" style="gap:8px"><span class="ellip">${esc(x.numero || 'Documento')} · ${esc(x.emitente || '')}${x.data ? ' · ' + esc(dataCurta(x.data)) : ''}${x.valor ? ' · ' + eur(x.valor) : ''}</span>
+        <button class="link small" style="flex:none" data-act="entVerT" data-p="${esc(x.path)}">Ver</button></div>`).join('')}</div></details>` : ''}
     ${c.antes.length && c.inicio ? `<div class="muted small">${c.antes.length} ${c.antes.length === 1 ? 'entrada muito anterior' : 'entradas muito anteriores'} à 1.ª fatura (${esc(dataCurta(c.inicio))}) não ${c.antes.length === 1 ? 'entra' : 'entram'} nas contas: o TOConline só foi lido a partir dessa data.</div>` : ''}
   </div>`;
 }
@@ -3755,6 +3780,7 @@ function vFaturacaoLado() {
       <span class="muted">Quando importas um extrato do banco neste espaço, as entradas ficam guardadas aqui. Cada entrada é ligada ao recibo ou à fatura com o mesmo valor e data próxima; se o nome do cliente aparecer no descritivo, essa ganha.</span>
       <span class="muted"><b>Falta faturar</b>: dinheiro que entrou e não tem documento. <b>Por receber</b>: faturas emitidas que ainda não apareceram no banco.</span>
       <span class="muted">Transferências entre contas, empréstimos ou reembolsos não levam fatura: marca-os «Não precisa de fatura».</span>
+      <span class="muted">Os PDFs das faturas emitidas (descarregados do TOConline e enviados pelo atalho, email ou pasta Entrada) não vão para as despesas: ficam em <b>Faturas emitidas (PDF)</b> e no Arquivo › Teya › Emitidas.</span>
     </div>`;
 }
 
