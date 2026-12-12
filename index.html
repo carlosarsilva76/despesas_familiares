@@ -53,6 +53,9 @@ h1,.h1{font-family:'Space Grotesk',Inter,sans-serif;font-size:24px;font-weight:7
 .btn.danger{background:var(--card);color:var(--warn);border:1px solid #E3C4C0}
 .btn.dashed{background:var(--accent-soft);color:var(--accent);border:1px dashed var(--taupe)}
 .chips{display:flex;flex-wrap:wrap;gap:8px}
+.arq-item{border-top:1px solid var(--line)}.arq-item:first-of-type{border-top:0}
+.arq-linha{width:100%;gap:10px;padding:10px 0;background:none;border:0;color:inherit;font:inherit;cursor:pointer;align-items:center}
+.arq-item.on .arq-linha{padding-bottom:4px}.arq-det{padding:0 0 12px}
 .chip{min-height:40px;padding:0 14px 0 10px;border-radius:20px;border:1px solid var(--line2);background:var(--card);font-weight:600;font-size:13px;display:inline-flex;align-items:center;gap:7px}
 .chip.sm{min-height:36px;border-radius:12px;font-weight:500;padding:0 12px 0 9px;gap:6px}
 .seg{display:flex;gap:8px}
@@ -249,7 +252,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.54';
+const VERSAO = 'v1.55';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -1634,11 +1637,11 @@ function vAlertaEntrada() {
 function isoDias(iso, n) { const d = dataDe(iso); d.setDate(d.getDate() + n); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
 
 async function abrirEntrada() {
+  const arqAnt = S.entrada && S.entrada.arq;
   S.entrada = { lendo: true }; S.tab = 'nova'; render.reset = ['nova', 'm-nova']; render();
-  const desde = new Date(); desde.setDate(desde.getDate() - 30);
   const [p, t] = await Promise.all([
     sb.from('documentos_entrada').select('*').eq('agregado_id', S.ag.id).eq('estado', 'por_confirmar').order('criado_em'),
-    sb.from('documentos_entrada').select('id, estado, emitente, valor, data, path, motivo, origem, tratado_em, despesa_id').eq('agregado_id', S.ag.id).neq('estado', 'por_confirmar').gte('criado_em', desde.toISOString()).order('criado_em', { ascending: false }).limit(60)
+    sb.from('documentos_entrada').select('id, estado, emitente, valor, data, path, motivo, origem, numero, nif_emitente, ficheiro_nome, email_assunto, tratado_em, criado_em, despesa_id').eq('agregado_id', S.ag.id).neq('estado', 'por_confirmar').order('criado_em', { ascending: false }).limit(3000)
   ]);
   if (p.error) { S.entrada = null; render(); return toast(/documentos_entrada|relation|schema cache/i.test(p.error.message || '') ? 'Falta correr o ficheiro sql/documentos_entrada.sql no Supabase.' : p.error.message); }
   const docs = (p.data || []).map(d => ({ ...d, f: { valor: d.valor != null ? Number(d.valor).toFixed(2).replace('.', ',') : '', data: d.data || hoje(), desc: d.emitente || '', cat: '', nota: '', metodo: ultimoMetodo() }, criar: null }));
@@ -1655,7 +1658,7 @@ async function abrirEntrada() {
       if (!c.error) d.cands = c.data || [];
     }
   }
-  S.entrada = { docs, tratados: t.error ? [] : (t.data || []) };
+  S.entrada = { docs, tratados: t.error ? [] : (t.data || []), arq: arqAnt || { f: 'todos', q: '', n: 80, ab: null, ed: null } };
   render.manterScroll = true; render();
 }
 
@@ -1696,10 +1699,110 @@ function vEntrada() {
   return `<div class="stack">${topo}
     <span class="muted small">Faturas que chegaram pelo email ou pelo atalho do iPhone. As que têm o QR da AT e são de lojas conhecidas entram sozinhas; estas precisam de ti.</span>
     ${e.docs.length ? e.docs.map(cartao).join('') : `<div class="card empty">${ico('check', 28)}<b>Nada por confirmar</b><span class="muted">Quando chegar uma fatura que a app não consiga lançar sozinha, aparece aqui.</span></div>`}
-    ${e.tratados.length ? `<details class="card"><summary><b>Tratadas nos últimos 30 dias</b> <span class="muted small">${e.tratados.length}</span></summary><div class="stack" style="gap:8px;margin-top:10px">
-      ${e.tratados.map(t => `<div class="row between small" style="gap:8px"><span class="ellip">${esc(t.emitente || 'Documento')} · ${esc(t.data ? dataTxt(dataDe(t.data)) : '')}${t.valor ? ' · ' + eur(t.valor) : ''}<span class="muted"> · ${esc(EST[t.estado] || t.estado)}</span></span>
-        <span class="row" style="gap:12px;flex:none">${t.despesa_id && t.estado !== 'ignorado' ? `<button class="link small" data-act="entEditar" data-id="${t.despesa_id}">Editar</button>` : ''}<button class="link small" data-act="entVerT" data-p="${esc(t.path)}">Ver</button></span></div>`).join('')}</div></details>` : ''}
+    ${vArquivo(e)}
   </div>`;
+}
+
+/* ---- ARQUIVO: todos os documentos já decididos; ver, corrigir, voltar a decidir ou deixar de guardar ---- */
+const EST_ARQ = { lancado: 'Lançadas', junto: 'Juntas a despesa', ignorado: 'Não é despesa', emitido: 'Emitidas pela empresa', seguro: 'Seguros' };
+const EST_UM = { lancado: 'Lançada', junto: 'Junta a despesa', ignorado: 'Não é despesa', emitido: 'Emitida pela empresa', seguro: 'Junto ao seguro' };
+function arqDataDe(t) { return t.data || String(t.criado_em || '').slice(0, 10); }
+function arqFiltrados(e) {
+  const a = e.arq, ws = norm(a.q || '').split(/\s+/).filter(Boolean);
+  return e.tratados.filter(t => {
+    if (a.f !== 'todos' && t.estado !== a.f) return false;
+    if (!ws.length) return true;
+    const txt = norm([t.emitente, t.numero, t.nif_emitente, t.ficheiro_nome, t.email_assunto, t.motivo, EST_UM[t.estado], dataPesq(arqDataDe(t)),
+      t.valor != null ? Number(t.valor).toFixed(2).replace('.', ',') : ''].filter(Boolean).join(' '));
+    return ws.every(w => txt.includes(w));
+  }).sort((x, y) => arqDataDe(y).localeCompare(arqDataDe(x)));
+}
+function vArquivoLista(e) {
+  const a = e.arq, lista = arqFiltrados(e);
+  if (!lista.length) return `<div class="muted small" style="padding:8px 0">${e.tratados.length ? 'Nenhum documento com esse filtro.' : 'Ainda não há documentos decididos.'}</div>`;
+  const ORIG = { email: 'Email', atalho: 'iPhone', pasta: 'Pasta' };
+  let mesAnt = '', out = '';
+  for (const t of lista.slice(0, a.n)) {
+    const dt = arqDataDe(t), mes = dt.slice(0, 7);
+    if (mes !== mesAnt) { mesAnt = mes; const [y, m] = mes.split('-').map(Number); out += `<div class="sec-title small" style="margin-top:8px">${MESES_LONGOS[m - 1] || ''} ${y || ''}</div>`; }
+    const aberto = a.ab === t.id;
+    out += `<div class="arq-item${aberto ? ' on' : ''}">
+      <button class="row between arq-linha" data-act="arqAbrir" data-id="${t.id}" aria-expanded="${aberto}"><span class="ellip" style="text-align:left"><b>${esc(t.emitente || t.ficheiro_nome || 'Documento')}</b><span class="muted small" style="display:block">${esc(dataPesq(dt))} · ${esc(EST_UM[t.estado] || t.estado)}</span></span>${t.valor ? `<b style="white-space:nowrap">${eur(t.valor)}</b>` : ''}</button>`;
+    if (aberto) out += vArquivoDetalhe(t, ORIG);
+    out += `</div>`;
+  }
+  if (lista.length > a.n) out += `<button class="btn sec" style="margin-top:8px" data-act="arqMais">Mostrar mais (${lista.length - a.n})</button>`;
+  return out;
+}
+function vArquivoDetalhe(t, ORIG) {
+  const ed = S.entrada.arq.ed, escreve = podeEscrever();
+  const info = [ORIG[t.origem] || '', t.nif_emitente ? 'NIF ' + t.nif_emitente : '', t.numero || '', t.ficheiro_nome || ''].filter(Boolean).join(' · ');
+  if (ed && ed.id === t.id) return `<form class="stack arq-det" style="gap:10px" data-arqform="${t.id}">
+      <div class="field"><label for="arE">Loja / emitente</label><input class="input" id="arE" maxlength="120" value="${esc(ed.emitente)}"></div>
+      <div class="row" style="gap:10px"><div class="field grow"><label for="arD">Data</label><input class="input" id="arD" type="date" value="${esc(ed.data)}"></div>
+        <div class="field grow"><label for="arV">Valor (€)</label><input class="input" id="arV" inputmode="decimal" autocomplete="off" value="${esc(ed.valor)}"></div></div>
+      ${t.despesa_id ? '<span class="muted small">Isto corrige só o documento. A despesa a que está junta não muda: para a mudar, usa «Editar despesa».</span>' : ''}
+      <div class="row" style="gap:10px"><button class="btn" style="flex:1" type="submit">Guardar</button><button class="btn sec" style="flex:1" type="button" data-act="arqEdFechar">Cancelar</button></div></form>`;
+  const ligado = t.estado === 'lancado' || t.estado === 'junto';
+  const podeReabrir = escreve && (t.estado === 'ignorado' || t.estado === 'emitido');
+  const podeApagar = isAdmin() && !(ligado && t.despesa_id);
+  return `<div class="stack arq-det" style="gap:8px">
+      ${info ? `<span class="muted small">${esc(info)}</span>` : ''}
+      ${t.email_assunto ? `<span class="muted small">${esc(t.email_assunto)}</span>` : ''}
+      ${t.motivo ? `<span class="small">${esc(t.motivo)}</span>` : ''}
+      <div class="row" style="gap:16px;flex-wrap:wrap">
+        <button class="link small" data-act="entVerT" data-p="${esc(t.path)}">${ico('file', 14)} Ver</button>
+        ${escreve ? `<button class="link small" data-act="arqEd" data-id="${t.id}">Corrigir dados</button>` : ''}
+        ${ligado && t.despesa_id ? `<button class="link small" data-act="entEditar" data-id="${t.despesa_id}">Editar despesa</button>` : ''}
+        ${podeReabrir ? `<button class="link small" data-act="arqReabrir" data-id="${t.id}">Afinal é despesa</button>` : ''}
+        ${podeApagar ? `<button class="link small" style="color:var(--warn)" data-act="arqApagar" data-id="${t.id}">Não guardar</button>` : ''}
+      </div>
+      ${ligado && t.despesa_id && isAdmin() ? '<span class="muted small">Está anexada a uma despesa. Para deixar de a guardar, abre a despesa e tira-lhe o anexo (ou apaga a despesa).</span>' : ''}
+    </div>`;
+}
+function vArquivo(e) {
+  const a = e.arq, n = {};
+  e.tratados.forEach(t => { n[t.estado] = (n[t.estado] || 0) + 1; });
+  const chip = (k, txt, c) => `<button class="chip sm" data-act="arqFiltro" data-k="${k}" aria-pressed="${a.f === k}" style="${a.f === k ? 'background:var(--accent);border-color:var(--accent);color:#fff' : ''}">${esc(txt)} · ${c}</button>`;
+  return `<div class="card stack" style="gap:10px" id="arquivo">
+    <span class="sec-title">${ico('file', 18)}Arquivo de documentos</span>
+    <span class="muted small">Tudo o que já foi decidido, desde o início. Toca num documento para o ver, corrigir os dados, mudar a decisão ou deixar de o guardar.</span>
+    <input class="input" type="search" data-arqq placeholder="Procurar loja, número, valor, data…" aria-label="Procurar no arquivo" value="${esc(a.q)}" autocomplete="off">
+    <div class="chips">${chip('todos', 'Todos', e.tratados.length)}${Object.keys(EST_ARQ).filter(k => n[k]).map(k => chip(k, EST_ARQ[k], n[k])).join('')}</div>
+    <div id="arqLista" class="stack" style="gap:6px">${vArquivoLista(e)}</div>
+  </div>`;
+}
+function arqRedesenhar() { const el = document.getElementById('arqLista'); if (el && S.entrada && !S.entrada.lendo) el.innerHTML = vArquivoLista(S.entrada); else { render.manterScroll = true; render(); } }
+async function arqGuardar(id) {
+  const e = S.entrada, t = e && e.tratados.find(x => x.id === id); if (!t || !podeEscrever()) return;
+  const g = (k) => (document.getElementById(k) || {}).value || '';
+  const emitente = g('arE').trim().replace(/\s+/g, ' ').slice(0, 120), data = g('arD'), vt = g('arV').trim(), valor = vt ? numPt(vt) : null;
+  if (vt && !(valor > 0)) return toast('O valor não está certo.');
+  const novo = { emitente: emitente || null, data: data || null, valor: valor != null ? Math.round(valor * 100) / 100 : null };
+  const r = await sb.from('documentos_entrada').update(novo).eq('id', id);
+  if (r.error) return erro(r.error);
+  Object.assign(t, novo); e.arq.ed = null; toast('Documento corrigido'); arqRedesenhar();
+}
+async function arqReabrir(id) {
+  const e = S.entrada, t = e && e.tratados.find(x => x.id === id); if (!t || !podeEscrever()) return;
+  const r = await sb.from('documentos_entrada').update({ estado: 'por_confirmar', despesa_id: null, tratado_em: null, motivo: 'Voltou do arquivo para decidir outra vez' }).eq('id', id);
+  if (r.error) return erro(r.error);
+  toast('Está outra vez «por confirmar», lá em cima');
+  e.arq.ab = null; await carregarEntrada(); await abrirEntrada(); window.scrollTo(0, 0);
+}
+async function arqApagar(id) {
+  const e = S.entrada, t = e && e.tratados.find(x => x.id === id); if (!t || !isAdmin()) return;
+  const nome = t.emitente || t.ficheiro_nome || 'este documento';
+  if (!confirm(`Deixar de guardar «${nome}»${t.valor ? ' de ' + eurFmt.format(t.valor) : ''}? O ficheiro é apagado da app${t.estado === 'seguro' ? ' e do seguro' : ''} e não dá para desfazer. A cópia na pasta Arquivo do iCloud fica.`)) return;
+  if (t.estado === 'seguro') { const s2 = await sb.from('seguro_documentos').delete().eq('agregado_id', S.ag.id).eq('path', t.path); if (s2.error) return erro(s2.error); }
+  if (t.estado === 'lancado' || t.estado === 'junto') { await sb.from('anexos').delete().eq('agregado_id', S.ag.id).eq('path', t.path); }
+  const d = await sb.from('documentos_entrada').delete().eq('id', id);
+  if (d.error) return erro(d.error);
+  const usado = await sb.from('anexos').select('id', { count: 'exact', head: true }).eq('path', t.path);
+  if (!usado.error && !usado.count) { const rm = await sb.storage.from(BUCKET_FAT).remove([t.path]); if (rm.error) console.warn(rm.error); }
+  e.tratados = e.tratados.filter(x => x.id !== id); e.arq.ab = null;
+  if (t.estado === 'seguro' && S.segDocs) S.segDocs = S.segDocs.filter(x => x.path !== t.path);
+  toast('Documento apagado'); render.manterScroll = true; render();
 }
 
 function semColunaNotas(e) { return /notas/i.test((e && e.message) || '') && /column|schema cache|does not exist/i.test((e && e.message) || ''); }
@@ -4928,6 +5031,10 @@ function vCasa(desk) {
 
     ${vMensaisCasa()}
 
+    <button class="card atalho" data-act="abrirArquivo" aria-label="Abrir o arquivo de documentos recebidos">
+      <span class="badge" style="background:var(--accent-soft);color:var(--accent)">${ico('file', 20)}</span>
+      <span class="grow"><b style="display:block">Arquivo de documentos</b><span class="muted small" style="display:block">Faturas e documentos que chegaram pelo email e pelo iPhone. Ver, corrigir e escolher o que guardar.</span></span>${ico('dir', 18)}</button>
+
     <div class="card stack" style="gap:10px">
       <span class="sec-title">${ico('eyeoff', 18)}Privacidade</span>
       <label class="row between" style="gap:12px;cursor:pointer"><span><b style="font-size:14px">Esconder valores ao abrir</b><span class="muted small" style="display:block">Os montantes aparecem desfocados até tocares no olho. Voltam a esconder-se quando sais da app. Só neste dispositivo.</span></span>
@@ -5208,6 +5315,14 @@ const A = {
     S.entrada = null; libertarPend(); formDe(d); await carregarUrlsAnexos(d.id);
     S.tab = 'nova'; render.reset = ['nova', 'm-nova']; render();
   },
+  arqAbrir: (el) => { const e = S.entrada; if (!e) return; e.arq.ab = e.arq.ab === el.dataset.id ? null : el.dataset.id; e.arq.ed = null; arqRedesenhar(); },
+  arqFiltro: (el) => { const e = S.entrada; if (!e) return; e.arq.f = el.dataset.k; e.arq.n = 80; e.arq.ab = null; render.manterScroll = true; render(); },
+  arqMais: () => { const e = S.entrada; if (!e) return; e.arq.n += 120; arqRedesenhar(); },
+  arqEd: (el) => { const e = S.entrada, t = e && e.tratados.find(x => x.id === el.dataset.id); if (!t) return; e.arq.ed = { id: t.id, emitente: t.emitente || '', data: t.data || '', valor: t.valor != null ? Number(t.valor).toFixed(2).replace('.', ',') : '' }; arqRedesenhar(); },
+  arqEdFechar: () => { if (S.entrada) { S.entrada.arq.ed = null; arqRedesenhar(); } },
+  arqReabrir: (el) => arqReabrir(el.dataset.id).catch(erro),
+  arqApagar: (el) => arqApagar(el.dataset.id).catch(erro),
+  abrirArquivo: async () => { await abrirEntrada(); const el = document.getElementById('arquivo'); if (el) el.scrollIntoView({ block: 'start' }); },
   entVerT: (el) => abrirFicheiroPrivado(el.dataset.p, 'Não consegui abrir o documento'),
   entLancar: (el) => { if (podeEscrever()) entLancar(Number(el.dataset.i)).catch(erro); },
   entJuntar: (el) => { if (podeEscrever()) entJuntar(Number(el.dataset.i), el.dataset.d).catch(erro); },
@@ -5483,6 +5598,14 @@ document.addEventListener('change', (ev) => {
   sel.value = chave;
   if (S.imoForm && sel.closest('#fImo')) { sincronizarImovel(); render.manterScroll = true; render(); }
   else if (S.docForm) lerFormDoc();
+});
+document.addEventListener('input', (ev) => {
+  const t = ev.target; if (!t || !t.dataset || t.dataset.arqq === undefined || !S.entrada || !S.entrada.arq) return;
+  S.entrada.arq.q = t.value; S.entrada.arq.n = 80; S.entrada.arq.ab = null; arqRedesenhar();
+});
+document.addEventListener('submit', (ev) => {
+  const f = ev.target; if (!f || !f.dataset || !f.dataset.arqform) return;
+  ev.preventDefault(); arqGuardar(f.dataset.arqform).catch(erro);
 });
 document.addEventListener('submit', (ev) => {
   if (ev.target.id !== 'fDocImo') return;
