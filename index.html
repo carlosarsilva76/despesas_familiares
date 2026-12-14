@@ -252,7 +252,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.55';
+const VERSAO = 'v1.56';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -1049,16 +1049,46 @@ function motivoFora(l, col) {
 
 async function lerFicheiroExtrato(file) {
   const nome = (file.name || '').toLowerCase();
-  if (/\.(xlsx|xlsm|xls|ods)$/.test(nome) || /sheet|excel|opendocument/.test(file.type || '')) {
+  if (/\.(xlsx|xlsm|xls|ods|numbers)$/.test(nome) || /sheet|excel|opendocument|numbers/.test(file.type || '')) {
     await carregarScript(XLSX_URL);
     const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
     let melhor = [];
     wb.SheetNames.forEach(n => { const r = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }); if (r.length > melhor.length) melhor = r; });
-    return melhor.map(r => r.map(c => typeof c === 'string' ? c.trim() : c));
+    /* o extrato anual do Revolut aberto no Numbers pode vir partido em várias tabelas: junta-as todas */
+    if (wb.SheetNames.length > 1) { const tudo = []; wb.SheetNames.forEach(n => tudo.push(...XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }), [])); const rv = revolutResumo(tudo.map(r => r.map(c => typeof c === 'string' ? c.trim() : c))); if (rv) return rv; }
+    const limpo = melhor.map(r => r.map(c => typeof c === 'string' ? c.trim() : c));
+    return revolutResumo(limpo) || limpo;
   }
   const buf = await file.arrayBuffer();
   let txt; try { txt = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (e) { txt = new TextDecoder('windows-1252').decode(buf); }
-  return lerCSV(txt.replace(/^﻿/, ''));
+  const rows = lerCSV(txt.replace(/^﻿/, ''));
+  return revolutResumo(rows) || rows;
+}
+
+/* Extrato anual do Revolut («Contas-correntes Extratos de operações»): várias contas no mesmo ficheiro,
+   cada uma com o seu cabeçalho «Data, Descrição, Categoria, Dinheiro a entrar/sair…». A 1.ª coluna de valor
+   vem sempre em euros. Passa tudo para uma tabela única, igual ao CSV normal do Revolut. */
+function revolutResumo(rows) {
+  const n = (c) => norm(String(c == null ? '' : c)).trim();
+  if (!rows.some(r => r && n(r[0]) === 'extrato de operacoes')) return null;
+  const out = [['Data', 'Descrição', 'Montante', 'Type', 'State', 'Currency', 'Product']];
+  let conta = '', dentro = false, col = null, emContas = true;   // o Numbers às vezes perde os títulos de cima
+  for (const r of rows) {
+    if (!r || !r.length) continue;
+    const a = n(r[0]), resto = r.slice(1).some(c => String(c == null ? '' : c).trim());
+    if (/extratos de operacoes$/.test(a)) { emContas = /^contas?-correntes/.test(a); conta = ''; dentro = false; col = null; continue; }
+    if (!emContas) continue;
+    if (a === 'extrato de operacoes') { dentro = true; col = null; continue; }
+    if (a && !resto && /\([a-z]{3}\)$/.test(a)) { conta = String(r[0]).trim(); dentro = false; col = null; continue; }
+    if (!dentro) continue;
+    if (a === 'data') { const h = r.map(n); col = { desc: h.findIndex(c => /^descri/.test(c)), cat: h.findIndex(c => /^categoria/.test(c)), v: h.findIndex(c => /entrar|sair|montante|amount/.test(c)) }; continue; }
+    if (!col || col.v < 0 || col.desc < 0 || !dataMov(r[0])) continue;
+    const cat = n(r[col.cat]), tipo = /cambio/.test(cat) ? 'exchange' : /carregar/.test(cat) ? 'topup' : /comerciante/.test(cat) ? 'card payment' : /multibanco/.test(cat) ? 'atm' : 'transfer';
+    const principal = /^conta pessoal \(eur\)$/.test(n(conta));
+    const desc = String(r[col.desc] == null ? '' : r[col.desc]).trim() + (principal || !conta ? '' : ' (' + conta.replace(/^Conta Pessoal\s*/i, '').replace(/[()]/g, '').trim() + ')');
+    out.push([r[0], desc, r[col.v], tipo, 'COMPLETED', 'EUR', 'Current']);
+  }
+  return out.length > 1 ? out : null;
 }
 
 function lerCSV(txt) {
@@ -2057,8 +2087,8 @@ async function repFicar(i, id) {
 function vCtaExtrato() {
   return `<label class="card qr-cta"><span class="ic">${ico('bank', 22)}</span>
       <span style="display:flex;flex-direction:column;gap:2px"><b>Importar extrato</b>
-      <span class="muted small">Banco, cartão ou Revolut, em CSV ou Excel. Cada despesa vai para o seu mês.</span></span>
-      <input type="file" accept=".csv,.txt,.xls,.xlsx,.ods,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-extrato aria-label="Importar extrato do banco"></label>`;
+      <span class="muted small">Banco, cartão ou Revolut, em CSV, Excel ou Numbers. Cada despesa vai para o seu mês.</span></span>
+      <input type="file" accept=".csv,.txt,.xls,.xlsx,.ods,.numbers,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-extrato aria-label="Importar extrato do banco"></label>`;
 }
 
 /* =====================================================================
