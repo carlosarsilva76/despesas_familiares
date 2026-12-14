@@ -252,7 +252,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.57';
+const VERSAO = 'v1.58';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -1027,7 +1027,7 @@ const IGNORAR_BANCO = [
   [/prestacao|emprestimo|credito habit|cred\.? ?hab|amortizacao|leasing|benz financ|financiamento/, 'Parece uma prestação de crédito: já está em Créditos'],
   [/levantamento|\blev\b|\batm\b|cash withdrawal/, 'Levantamento de dinheiro'],
   [/(trf|transf).*(poupanca|propria|entre contas)/, 'Transferência entre contas tuas'],
-  [/\bcart(ao)?\.? ?(de )?cred(ito|\.)?(\b|$)|liq(uidacao|\.)? ?(do |de )?cartao|pagamento (recebido|efetuado)|obrigado pelo pagamento|payment received/,
+  [/\bcart(ao)?\.? ?(de )?cred(ito|\.)?(\b|$)|liq(uidacao|\.)? ?(do |de )?cartao|pagamento (recebido|efetuado)|pagamento (de )?conta (de |do )?cartao|obrigado pelo pagamento|payment received/,
     'Pagamento do cartão de crédito: as compras entram pelo extrato do cartão']
 ];
 /* só no extrato do banco: dinheiro que passa para o Revolut (as compras vêm no extrato do Revolut) */
