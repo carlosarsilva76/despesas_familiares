@@ -252,7 +252,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.56';
+const VERSAO = 'v1.57';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -1034,6 +1034,7 @@ const IGNORAR_BANCO = [
 const IGNORAR_SO_BANCO = [[/revolut/, 'Carregamento do Revolut: as compras entram pelo extrato do Revolut']];
 /* só no extrato do Revolut */
 const IGNORAR_REVOLUT = [
+  [(l) => /\(revolut (jovem|junior|<18)\b[^)]*\)$/.test(norm(l.original)), 'Conta Revolut Jovem: já contas as transferências que fazes para ela'],
   [(l) => /exchange|cambio|conversao/.test(l.tipo || ''), 'Câmbio entre moedas no Revolut'],
   [(l) => /topup|top-up|carregamento/.test(l.tipo || ''), 'Carregamento do Revolut'],
   [(l) => /\bpocket\b|\bvault\b|\bcofre\b|savings|poupanca/.test(norm(l.original)), 'Passagem para um cofre do Revolut']
@@ -1303,7 +1304,7 @@ async function enriquecerMovimentos(lin, col, semTabela) {
     if (ap && ap.estado === 'ignorado') { l.incluir = false; if (!l.nota) l.nota = 'Ignoraste um movimento igual da última vez'; }
     else if (ap && ap.categoria_id && catById(ap.categoria_id)) { l.cat = ap.categoria_id; l.sub = ap.subcategoria_id && subById(ap.subcategoria_id) ? ap.subcategoria_id : null; l.origem = 'aprendido'; }
     if (!l.cat && !(ap && ap.estado === 'ignorado')) { const p = categoriaPorPalavras(l.original); if (p) { l.cat = p.cat; l.sub = p.sub; l.origem = 'palavra'; } }
-    if (ig && !ap && !dup) { l.incluir = false; l.nota = ig; }
+    if (ig && ((!ap && !dup) || /^Conta Revolut Jovem/.test(ig))) { l.incluir = false; l.nota = ig; }   // a conta Jovem fica sempre de fora, mesmo com a loja já conhecida
     if (l.moeda && !/^(EUR|€)$/.test(l.moeda)) { l.incluir = false; l.nota = 'Movimento em ' + l.moeda + ': lança-o à mão com o valor em euros'; }
     const sg = seguroDoMovimento(l.original, l.valor);
     if (sg) { l.seguroId = sg.id; l.info = 'Prémio do seguro ' + sg.nome; if (!l.cat) { const p = categoriaPorPalavras('seguro'); if (p) { l.cat = p.cat; l.sub = p.sub; l.origem = 'palavra'; } } }
