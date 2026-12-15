@@ -252,7 +252,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.58';
+const VERSAO = 'v1.59';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -1013,6 +1013,8 @@ const REGRAS_BANCO = [
   [/farmacia|wells|\bcuf\b|lusiadas|luz saude|hospital|clinica|dentist|optica|multiopticas/, ['farmac', 'saude', 'medic']],
   [/restaurante|mcdonald|burger king|kfc|telepizza|pizza|uber ?eats|glovo|bolt food|pastelaria|padaria|\bcafe\b|snack|tasca|sushi|cervejaria/, ['restaur', 'refeic', 'cafe', 'lazer', 'aliment']],
   [/\buber\b|\bbolt\b|comboios|\bcp\b|metro|carris|navegante|fertagus|\btaxi\b|empark|telpark|\bsaba\b|parque estac|parking/, ['transport', 'estacion', 'carro', 'automov']],
+  [/dropbox|icloud|google one|google storage|onedrive|pcloud/, ['armazen', 'subscri']],
+  [/\btemu\b|aliexpress|amazon(?! prime)|amzn mktp|shein|\bebay\b/, ['compras online', 'online']],
   [/netflix|spotify|disney|hbo|apple\.com|itunes|google|amazon prime|youtube|playstation|xbox/, ['subscri', 'assinat', 'streaming', 'lazer', 'entreten']],
   [/zara|primark|h ?& ?m|pull ?& ?bear|bershka|mango|decathlon|sport zone|lefties|kiabi|stradivarius/, ['vestu', 'roupa', 'calcad']],
   [/escola|colegio|propina|universidade|livraria|bertrand|fnac/, ['educa', 'escola', 'livro']],
