@@ -252,7 +252,7 @@ const DC_CFG = window.DC_CONFIG || {};
 const SUPABASE_URL = DC_CFG.url || 'https://rgnmyacsqaaglluzrrtq.supabase.co';
 const SUPABASE_ANON_KEY = DC_CFG.key || 'sb_publishable_oI98aQTRVC7FY-hXFwqcuA_6O3HGSUK';
 
-const VERSAO = 'v1.59';
+const VERSAO = 'v1.60';
 function atualizarBtn(v) {
   const on = S.aAtualizar ? ' a-atualizar' : '';
   if (v === 'rail') return `<button data-act="atualizar" class="${on.trim()}" aria-label="Atualizar dados" title="Atualizar dados"><span class="ic">${ico('atualizar', 22)}</span><span>Atualizar</span></button>`;
@@ -2559,12 +2559,33 @@ function linhaDoc(d) {
   const extra = [nome ? t : '', d.data ? dataTxt(dataDe(d.data)) : ''].filter(Boolean).map(esc).join(' · ');
   return `<button type="button" class="doc-imo" data-act="verDocImovel" data-id="${d.id}">${ico('file', 16)}<span class="grow" style="min-width:0"><b class="ellip" style="display:block">${esc(nome || t)}</b>${extra ? `<span class="muted small ellip" style="display:block">${extra}</span>` : ''}</span>${ico('dir', 16)}</button>`;
 }
+/* formulário do imóvel: com muitos documentos, agrupa-os por tipo (fechados) */
+function cartoesDocsForm(f, docs, cartao) {
+  if (docs.length <= 6) return docs.map(cartao).join('');
+  const g = new Map();
+  docs.forEach(d => { const t = d.tipo || 'outro'; if (!g.has(t)) g.set(t, []); g.get(t).push(d); });
+  return [...g.keys()].sort((a, b) => rotuloTipoDoc(a).localeCompare(rotuloTipoDoc(b), 'pt')).map(t => `<details class="seg-docs"><summary class="small"><b>${esc(rotuloTipoDoc(t))}</b> <span class="muted">${g.get(t).length}</span></summary>
+    <div class="stack" style="gap:6px;margin-top:8px">${g.get(t).map(cartao).join('')}</div></details>`).join('');
+}
+/* muitos documentos: um bloco por tipo, fechado, que se abre com um toque (fica aberto entre ecrãs) */
+function gruposDocs(i, docs) {
+  const g = new Map();
+  docs.forEach(d => { const t = d.tipo || 'outro'; if (!g.has(t)) g.set(t, []); g.get(t).push(d); });
+  const ordem = Object.keys(TIPOS_DOC_IMO), pos = (t) => { const k = ordem.indexOf(t); return k < 0 ? (t === 'outro' ? 999 : 500) : (t === 'outro' ? 999 : k); };
+  const tipos = [...g.keys()].sort((a, b) => pos(a) - pos(b) || rotuloTipoDoc(a).localeCompare(rotuloTipoDoc(b), 'pt'));
+  S.docGrpAbertos = S.docGrpAbertos || new Set();
+  return tipos.map(t => { const l = g.get(t), k = i.id + '|' + t, ult = l.find(d => d.data);
+    return `<details class="seg-docs" data-docgrp="${esc(k)}" ${S.docGrpAbertos.has(k) ? 'open' : ''}><summary class="small"><b>${esc(rotuloTipoDoc(t))}</b> <span class="muted">${l.length}${ult ? ' · último de ' + esc(dataCurta(ult.data)) : ''}</span></summary>
+      <div class="stack" style="gap:6px;margin-top:8px">${l.map(linhaDoc).join('')}</div></details>`; }).join('');
+}
+document.addEventListener('toggle', (e) => { const k = e.target && e.target.dataset && e.target.dataset.docgrp; if (!k) return;
+  S.docGrpAbertos = S.docGrpAbertos || new Set(); e.target.open ? S.docGrpAbertos.add(k) : S.docGrpAbertos.delete(k); }, true);
 function vDocsImovel(i) {
   const docs = docsDoImovel(i), n = docs.length + (i.contrato_path ? 1 : 0);
   if (!n && !podeEscrever()) return '';
   return `<div class="stack" style="gap:6px"><b class="small row" style="gap:6px">${ico('file', 15)} Documentos${n ? ' (' + n + ')' : ''}</b>
     ${i.contrato_path ? `<button class="doc-imo" data-act="verContrato" data-id="${i.id}">${ico('file', 16)}<span class="grow" style="min-width:0"><b class="ellip" style="display:block">Contrato de arrendamento</b>${i.contrato_nome ? `<span class="muted small ellip" style="display:block">${esc(i.contrato_nome)}</span>` : ''}</span>${ico('dir', 16)}</button>` : ''}
-    ${docs.map(linhaDoc).join('')}
+    ${docs.length > 6 ? gruposDocs(i, docs) : docs.map(linhaDoc).join('')}
     ${podeEscrever() ? `<button class="link" style="align-self:flex-start" data-act="novoDocImovel" data-id="${i.id}">${ico('plus', 15)} Adicionar documento</button>` : ''}</div>`;
 }
 function vFormDocImovel() {
@@ -2595,11 +2616,11 @@ function vDocsForm(f, ed) {
   const existentes = ed ? docsDoImovel(f) : [], novos = f.novosDocs || [];
   return `<div class="field"><label>Outros documentos ${op}</label>
     <div class="stack" style="gap:6px">
-      ${existentes.map(d => { const e = (f.docEdits || {})[d.id] || {}, tipo = e.tipo != null ? e.tipo : d.tipo, nome = e.descricao != null ? e.descricao : (d.descricao || '');
+      ${cartoesDocsForm(f, existentes, d => { const e = (f.docEdits || {})[d.id] || {}, tipo = e.tipo != null ? e.tipo : d.tipo, nome = e.descricao != null ? e.descricao : (d.descricao || '');
         return `<div class="card stack" style="gap:6px;padding:10px 12px">
         <div class="row" style="gap:8px"><button type="button" class="link grow" style="text-align:left;min-width:0" data-act="verDocImovel" data-id="${d.id}">${ico('file', 15)} <span class="ellip">${esc(d.ficheiro_nome || 'Abrir')}</span></button>${isAdmin() ? `<button type="button" class="link" style="color:var(--warn)" data-act="apagarDocImovel" data-id="${d.id}" aria-label="Apagar ${esc(nome || rotuloTipoDoc(d.tipo))}">Apagar</button>` : ''}</div>
         <input class="input" data-ednome="${d.id}" maxlength="120" value="${esc(nome)}" placeholder="Nome do documento" aria-label="Nome do documento">
-        ${selTipoDoc('data-edtipo="' + d.id + '" aria-label="Tipo do documento"', tipo, tiposPendentes())}</div>`; }).join('')}
+        ${selTipoDoc('data-edtipo="' + d.id + '" aria-label="Tipo do documento"', tipo, tiposPendentes())}</div>`; })}
       ${novos.map((n, k) => `<div class="card stack" style="gap:6px;padding:10px 12px">
         <div class="row" style="gap:8px">${ico('file', 16)}<span class="grow small ellip" style="min-width:0">${esc(n.ficheiro.name)}</span><button type="button" class="link" data-act="tirarNovoDoc" data-i="${k}" aria-label="Tirar ${esc(n.ficheiro.name)}">Tirar</button></div>
         <input class="input" data-ndnome="${k}" maxlength="120" value="${esc(n.nome != null ? n.nome : '')}" placeholder="Nome do documento" aria-label="Nome de ${esc(n.ficheiro.name)}">
